@@ -3193,6 +3193,10 @@ static int cs40l26_input_init(struct cs40l26_private *cs40l26)
 	}
 #endif
 
+	#ifdef CONFIG_DEBUG_FS
+	cs40l26_debugfs_init(cs40l26);
+	#endif
+
 	cs40l26->vibe_init_success = true;
 
 	return ret;
@@ -4976,6 +4980,11 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 				cs40l26_dev_attr_groups);
 #endif
 	}
+
+	#ifdef CONFIG_DEBUG_FS
+	cs40l26_debugfs_cleanup(cs40l26);
+	#endif
+
 
 	if (cs40l26->input)
 		input_unregister_device(cs40l26->input);
