@@ -762,6 +762,42 @@ static ssize_t fw_rev_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(fw_rev);
 
+static ssize_t id_show(struct device *dev,
+    struct device_attribute *attr, char *buf)
+{
+	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
+	unsigned int devid, revid;
+	int ret;
+
+	ret = pm_runtime_get_sync(cs40l26->dev);
+	if (ret < 0) {
+		cs40l26_resume_error_handle(cs40l26->dev);
+		return ret;
+	}
+
+	ret = regmap_read(cs40l26->regmap, CS40L26_DEVID, &devid);
+	if (ret) {
+		dev_err(dev, "Failed to read device ID\n");
+		goto err_pm;
+	}
+
+	ret = regmap_read(cs40l26->regmap, CS40L26_REVID, &revid);
+	if (ret) {
+		dev_err(dev, "Failed to read revision ID\n");
+		goto err_pm;
+	}
+
+	ret = snprintf(buf, PAGE_SIZE, "ID: 0x%06X\nRevision: 0x%02X\n",
+		devid, revid);
+
+err_pm:
+	pm_runtime_mark_last_busy(cs40l26->dev);
+	pm_runtime_put_autosuspend(cs40l26->dev);
+
+	return ret;
+}
+static DEVICE_ATTR_RO(id);
+
 static struct attribute *cs40l26_dev_attrs[] = {
 	&dev_attr_num_waves.attr,
 	&dev_attr_die_temp.attr,
@@ -779,6 +815,7 @@ static struct attribute *cs40l26_dev_attrs[] = {
 	&dev_attr_f0_comp_enable.attr,
 	&dev_attr_redc_comp_enable.attr,
 	&dev_attr_fw_rev.attr,
+	&dev_attr_id.attr,
 	NULL,
 };
 
