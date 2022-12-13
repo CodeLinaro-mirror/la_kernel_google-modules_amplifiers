@@ -3,7 +3,7 @@
 // cs40l26-tables.c -- CS40L26 Boosted Haptic Driver with Integrated DSP and
 // Waveform Memory with Advanced Closed Loop Algorithms and LRA protection
 //
-// Copyright 2021 Cirrus Logic, Inc.
+// Copyright 2022 Cirrus Logic, Inc.
 //
 // Author: Fred Treven <fred.treven@cirrus.com>
 //
@@ -16,6 +16,8 @@
 const struct of_device_id cs40l26_of_match[CS40L26_NUM_DEVS + 1] = {
 	{ .compatible = "cirrus,cs40l26a" },
 	{ .compatible = "cirrus,cs40l26b" },
+	{ .compatible = "cirrus,cs40l27a" },
+	{ .compatible = "cirrus,cs40l27b" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cs40l26_of_match);

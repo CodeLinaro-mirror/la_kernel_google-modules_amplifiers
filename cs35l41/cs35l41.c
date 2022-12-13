@@ -46,7 +46,7 @@
 
 #include "wm_adsp.h"
 #include "cs35l41.h"
-#include <sound/cs35l41.h>
+#include "sound/cs35l41-private.h"
 #if IS_ENABLED(CONFIG_SND_SOC_CODEC_DETECT)
 #include <linux/codec-misc.h>
 struct cs35l41_misc_priv_type {
@@ -311,6 +311,89 @@ static int cs35l41_dsp_load_ev(struct snd_soc_dapm_widget *w,
 	default:
 		break;
 	}
+
+	return 0;
+}
+
+static int cs35l41_bp_current_limit_get(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+		snd_soc_kcontrol_component(kcontrol);
+	struct cs35l41_private *cs35l41 =
+		snd_soc_component_get_drvdata(component);
+	struct soc_enum *soc_enum = (struct soc_enum *)kcontrol->private_value;
+	int value = 0;
+
+	regmap_read(cs35l41->regmap, soc_enum->reg, (int *)&value);
+	ucontrol->value.integer.value[0] = (long)(value & CS35L41_BST_IPK_MASK);
+
+	return 0;
+}
+
+static int cs35l41_bp_current_limit_put(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+		snd_soc_kcontrol_component(kcontrol);
+	struct cs35l41_private *cs35l41 =
+		snd_soc_component_get_drvdata(component);
+	int ret = 0;
+
+	cs35l41->pdata.bst_ipk =
+		((int)ucontrol->value.integer.value[0] - 0x10) * 50 + 1600;
+
+	ret = regmap_update_bits(cs35l41->regmap, CS35L41_BSTCVRT_PEAK_CUR,
+			CS35L41_BST_IPK_MASK,
+			((int)ucontrol->value.integer.value[0] << CS35L41_BST_IPK_SHIFT));
+
+	if (ret) {
+		dev_err(cs35l41->dev, "Failed to write peak current limit\n");
+		return ret;
+	} else {
+		dev_info(cs35l41->dev, "%s: value %d\n",
+				__func__, cs35l41->pdata.bst_ipk);
+	}
+
+	return 0;
+}
+
+static int cs35l41_hibernate_switch_get(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+		snd_soc_kcontrol_component(kcontrol);
+	struct cs35l41_private *cs35l41 =
+		snd_soc_component_get_drvdata(component);
+
+	if (cs35l41->amp_hibernate == CS35L41_HIBERNATE_INCOMPATIBLE) {
+		ucontrol->value.integer.value[0] = false;
+	} else {
+		ucontrol->value.integer.value[0] = true;
+	}
+
+	return 0;
+}
+
+static int cs35l41_hibernate_switch_put(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+		snd_soc_kcontrol_component(kcontrol);
+	struct cs35l41_private *cs35l41 =
+		snd_soc_component_get_drvdata(component);
+
+	if (ucontrol->value.integer.value[0]) {
+		cs35l41->amp_hibernate = CS35L41_HIBERNATE_NOT_LOADED;
+	} else {
+		cancel_delayed_work(&cs35l41->hb_work);
+		mutex_lock(&cs35l41->hb_lock);
+		cs35l41_exit_hibernate(cs35l41);
+		mutex_unlock(&cs35l41->hb_lock);
+		cs35l41->amp_hibernate = CS35L41_HIBERNATE_INCOMPATIBLE;
+	}
+	dev_info(cs35l41->dev, "%s: %ld\n",
+				__func__, ucontrol->value.integer.value[0]);
 
 	return 0;
 }
@@ -1619,7 +1702,8 @@ static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 	SOC_SINGLE_RANGE("ASPRX2 Slot Position", CS35L41_SP_FRAME_RX_SLOT, 8,
 			 0, 7, 0),
 	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
-	SOC_ENUM("Boost Peak Current Limit", current_limit),
+	SOC_ENUM_EXT("Boost Peak Current Limit", current_limit,
+		     cs35l41_bp_current_limit_get, cs35l41_bp_current_limit_put),
 	SOC_SINGLE_EXT("DSP Booted", SND_SOC_NOPM, 0, 1, 0,
 			cs35l41_halo_booted_get, cs35l41_halo_booted_put),
 	SOC_SINGLE_EXT("AMP Reset", SND_SOC_NOPM, 0, 1, 0,
@@ -1628,6 +1712,9 @@ static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 			cs35l41_ccm_reset_get, cs35l41_ccm_reset_put),
 	SOC_SINGLE_EXT("Force Interrupt", SND_SOC_NOPM, 0, 1, 0,
 			cs35l41_force_int_get, cs35l41_force_int_put),
+	SOC_SINGLE_EXT("Hibernate Switch", SND_SOC_NOPM, 0, 1, 0,
+			cs35l41_hibernate_switch_get,
+			cs35l41_hibernate_switch_put),
 	SOC_SINGLE_EXT("Hibernate Force Wake", SND_SOC_NOPM, 0, 1, 0,
 			cs35l41_hibernate_force_wake_get,
 			cs35l41_hibernate_force_wake_put),
@@ -3077,7 +3164,7 @@ static struct snd_soc_dai_driver cs35l41_dai[] = {
 			.formats = CS35L41_TX_FORMATS,
 		},
 		.ops = &cs35l41_ops,
-		.symmetric_rates = 1,
+		.symmetric_rate = 1,
 	},
 };
 

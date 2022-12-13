@@ -3,7 +3,7 @@
 // cs40l26.c -- CS40L26 Boosted Haptic Driver with Integrated DSP and
 // Waveform Memory with Advanced Closed Loop Algorithms and LRA protection
 //
-// Copyright 2021 Cirrus Logic, Inc.
+// Copyright 2022 Cirrus Logic, Inc.
 //
 // Author: Fred Treven <fred.treven@cirrus.com>
 //
@@ -23,18 +23,6 @@ static inline bool is_buzz(unsigned int index)
 {
 	return (index >= CS40L26_BUZZGEN_INDEX_START &&
 					index <= CS40L26_BUZZGEN_INDEX_END);
-}
-
-static inline bool is_ram(unsigned int index)
-{
-	return (index >= CS40L26_RAM_INDEX_START &&
-					index <= CS40L26_RAM_INDEX_END);
-}
-
-static inline bool is_rom(unsigned int index)
-{
-	return (index >= CS40L26_ROM_INDEX_START &&
-					index <= CS40L26_ROM_INDEX_END);
 }
 
 static inline bool section_complete(struct cs40l26_owt_section *s)
@@ -176,6 +164,35 @@ int cs40l26_dsp_state_get(struct cs40l26_private *cs40l26, u8 *state)
 }
 EXPORT_SYMBOL(cs40l26_dsp_state_get);
 
+int cs40l26_set_pll_loop(struct cs40l26_private *cs40l26, unsigned int pll_loop)
+{
+	int ret, i;
+
+	if (pll_loop != CS40L26_PLL_REFCLK_SET_OPEN_LOOP &&
+			pll_loop != CS40L26_PLL_REFCLK_SET_CLOSED_LOOP) {
+		dev_err(cs40l26->dev, "Invalid PLL Loop setting: %u\n",
+				pll_loop);
+		return -EINVAL;
+	}
+
+	/* Retry in case DSP is hibernating */
+	for (i = 0; i < CS40L26_PLL_REFCLK_SET_ATTEMPTS; i++) {
+		ret = regmap_update_bits(cs40l26->regmap, CS40L26_REFCLK_INPUT,
+				CS40L26_PLL_REFCLK_LOOP_MASK, pll_loop <<
+				CS40L26_PLL_REFCLK_LOOP_SHIFT);
+		if (!ret)
+			break;
+	}
+
+	if (i == CS40L26_PLL_REFCLK_SET_ATTEMPTS) {
+		dev_err(cs40l26->dev, "Failed to configure PLL\n");
+		return -ETIMEDOUT;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(cs40l26_set_pll_loop);
+
 int cs40l26_dbc_get(struct cs40l26_private *cs40l26, enum cs40l26_dbc dbc,
 		unsigned int *val)
 {
@@ -183,11 +200,9 @@ int cs40l26_dbc_get(struct cs40l26_private *cs40l26, enum cs40l26_dbc dbc,
 	unsigned int reg;
 	int ret;
 
-	ret = pm_runtime_get_sync(dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(dev);
+	ret = cs40l26_pm_enter(dev);
+	if (ret)
 		return ret;
-	}
 
 	mutex_lock(&cs40l26->lock);
 
@@ -203,18 +218,17 @@ int cs40l26_dbc_get(struct cs40l26_private *cs40l26, enum cs40l26_dbc dbc,
 err_pm:
 	mutex_unlock(&cs40l26->lock);
 
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
+	cs40l26_pm_exit(dev);
 
 	return ret;
 }
 EXPORT_SYMBOL(cs40l26_dbc_get);
 
 int cs40l26_dbc_set(struct cs40l26_private *cs40l26, enum cs40l26_dbc dbc,
-		const char *buf)
+		u32 val)
 {
 	struct device *dev = cs40l26->dev;
-	unsigned int val, reg, max;
+	unsigned int reg, max;
 	int ret;
 
 	if (dbc == CS40L26_DBC_TX_LVL_HOLD_OFF_MS)
@@ -222,39 +236,19 @@ int cs40l26_dbc_set(struct cs40l26_private *cs40l26, enum cs40l26_dbc dbc,
 	else
 		max = CS40L26_DBC_CONTROLS_MAX;
 
-	ret = kstrtou32(buf, 10, &val);
-	if (ret) {
-		dev_err(dev, "Failed to kstrstou32()\n");
-		return ret;
-	}
-
 	if (val > max) {
 		dev_err(dev, "DBC input %u out of bounds\n", val);
 		return -EINVAL;
 	}
 
-	ret = pm_runtime_get_sync(dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(dev);
-		return ret;
-	}
-
-	mutex_lock(&cs40l26->lock);
-
 	ret = cl_dsp_get_reg(cs40l26->dsp, cs40l26_dbc_names[dbc],
 			CL_DSP_XM_UNPACKED_TYPE, CS40L26_EXT_ALGO_ID, &reg);
 	if (ret)
-		goto err_pm;
+		return ret;
 
 	ret = regmap_write(cs40l26->regmap, reg, val);
 	if (ret)
 		dev_err(dev, "Failed to write Dynamic Boost Control value\n");
-
-err_pm:
-	mutex_unlock(&cs40l26->lock);
-
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
 
 	return ret;
 }
@@ -531,7 +525,6 @@ static int cs40l26_dsp_start(struct cs40l26_private *cs40l26)
 	unsigned int val;
 	int ret;
 
-
 	ret = regmap_read(cs40l26->regmap, CS40L26_A1_DSP_REQ_ACTIVE_REG,
 			&val);
 	if (ret) {
@@ -586,7 +579,7 @@ static int cs40l26_dsp_pre_config(struct cs40l26_private *cs40l26)
 		return -EINVAL;
 	}
 
-	ret = cs40l26_pm_stdby_timeout_ms_get(cs40l26, &timeout_ms);
+	ret = cs40l26_pm_active_timeout_ms_get(cs40l26, &timeout_ms);
 	if (ret)
 		return ret;
 
@@ -699,6 +692,7 @@ static int cs40l26_handle_mbox_buffer(struct cs40l26_private *cs40l26)
 		switch (val) {
 		case CS40L26_DSP_MBOX_COMPLETE_MBOX:
 			dev_dbg(dev, "Mailbox: COMPLETE_MBOX\n");
+			complete_all(&cs40l26->erase_cont);
 			cs40l26_vibe_state_update(cs40l26,
 					CS40L26_VIBE_STATE_EVENT_MBOX_COMPLETE);
 			break;
@@ -709,10 +703,17 @@ static int cs40l26_handle_mbox_buffer(struct cs40l26_private *cs40l26)
 			break;
 		case CS40L26_DSP_MBOX_COMPLETE_I2S:
 			dev_dbg(dev, "Mailbox: COMPLETE_I2S\n");
+			/* ASP is interrupted */
+			if (cs40l26->asp_enable)
+				complete(&cs40l26->i2s_cont);
+			break;
+		case CS40L26_DSP_MBOX_TRIGGER_I2S:
+			dev_dbg(dev, "Mailbox: TRIGGER_I2S\n");
+			complete(&cs40l26->i2s_cont);
 			break;
 		case CS40L26_DSP_MBOX_TRIGGER_CP:
-			if (!cs40l26->pdata.vibe_state_reporting) {
-				dev_err(dev, "cirrus,vibe-state not in DT\n");
+			if (!cs40l26->vibe_state_reporting) {
+				dev_err(dev, "vibe_state not supported\n");
 				return -EPERM;
 			}
 
@@ -739,8 +740,7 @@ static int cs40l26_handle_mbox_buffer(struct cs40l26_private *cs40l26)
 				cs40l26->cal_requested &=
 				~CS40L26_CALIBRATION_CONTROL_REQUEST_F0_AND_Q;
 				/* for pm_runtime_get see trigger_calibration */
-				pm_runtime_mark_last_busy(cs40l26->dev);
-				pm_runtime_put_autosuspend(cs40l26->dev);
+				cs40l26_pm_exit(cs40l26->dev);
 			} else {
 				dev_err(dev, "Unexpected mbox msg: %d", val);
 				return -EINVAL;
@@ -757,8 +757,7 @@ static int cs40l26_handle_mbox_buffer(struct cs40l26_private *cs40l26)
 				cs40l26->cal_requested &=
 				~CS40L26_CALIBRATION_CONTROL_REQUEST_REDC;
 				/* for pm_runtime_get see trigger_calibration */
-				pm_runtime_mark_last_busy(cs40l26->dev);
-				pm_runtime_put_autosuspend(cs40l26->dev);
+				cs40l26_pm_exit(cs40l26->dev);
 			} else {
 				dev_err(dev, "Unexpected mbox msg: %d", val);
 				return -EINVAL;
@@ -785,9 +784,6 @@ static int cs40l26_handle_mbox_buffer(struct cs40l26_private *cs40l26)
 
 int cs40l26_asp_start(struct cs40l26_private *cs40l26)
 {
-	struct device *dev = cs40l26->dev;
-	bool ack = false;
-	unsigned int val;
 	int ret;
 
 	if (cs40l26->pdata.asp_scale_pct < CS40L26_GAIN_FULL_SCALE)
@@ -796,33 +792,15 @@ int cs40l26_asp_start(struct cs40l26_private *cs40l26)
 	ret = cs40l26_ack_write(cs40l26, CS40L26_DSP_VIRTUAL1_MBOX_1,
 				CS40L26_STOP_PLAYBACK, CS40L26_DSP_MBOX_RESET);
 	if (ret) {
-		dev_err(dev, "Failed to stop playback before I2S start\n");
+		dev_err(cs40l26->dev,
+			"Failed to stop playback before I2S start\n");
 		return ret;
 	}
 
-	ret = regmap_write(cs40l26->regmap, CS40L26_DSP_VIRTUAL1_MBOX_1,
-			CS40L26_DSP_MBOX_CMD_START_I2S);
-	if (ret) {
-		dev_err(cs40l26->dev, "Failed to start I2S\n");
-		return ret;
-	}
+	reinit_completion(&cs40l26->i2s_cont);
 
-	while (!ack) {
-		usleep_range(CS40L26_DSP_TIMEOUT_US_MIN,
-				CS40L26_DSP_TIMEOUT_US_MAX);
-
-		ret = regmap_read(cs40l26->regmap, CS40L26_DSP_VIRTUAL1_MBOX_1,
-				&val);
-		if (ret) {
-			dev_err(cs40l26->dev, "Failed to read from MBOX_1\n");
-			return ret;
-		}
-
-		if (val == CS40L26_DSP_MBOX_RESET)
-			ack = true;
-	}
-
-	return 0;
+	return cs40l26_ack_write(cs40l26, CS40L26_DSP_VIRTUAL1_MBOX_1,
+			CS40L26_DSP_MBOX_CMD_START_I2S, CS40L26_DSP_MBOX_RESET);
 }
 EXPORT_SYMBOL(cs40l26_asp_start);
 
@@ -835,18 +813,20 @@ void cs40l26_vibe_state_update(struct cs40l26_private *cs40l26,
 		return;
 	}
 
+	dev_dbg(cs40l26->dev, "effects_in_flight = %d\n",
+			cs40l26->effects_in_flight);
+
 	switch (event) {
 	case CS40L26_VIBE_STATE_EVENT_MBOX_PLAYBACK:
 	case CS40L26_VIBE_STATE_EVENT_GPIO_TRIGGER:
 		cs40l26_remove_asp_scaling(cs40l26);
-		cs40l26->effects_in_flight++;
+		cs40l26->effects_in_flight = cs40l26->effects_in_flight <= 0 ? 1 :
+			cs40l26->effects_in_flight + 1;
 		break;
 	case CS40L26_VIBE_STATE_EVENT_MBOX_COMPLETE:
 	case CS40L26_VIBE_STATE_EVENT_GPIO_COMPLETE:
-		cs40l26->effects_in_flight--;
-		if (cs40l26->effects_in_flight < 0)
-			dev_err(cs40l26->dev, "effects_in_flight < 0, %d\n",
-						cs40l26->effects_in_flight);
+		cs40l26->effects_in_flight = cs40l26->effects_in_flight <= 0 ? 0 :
+			cs40l26->effects_in_flight - 1;
 		if (cs40l26->effects_in_flight == 0 && cs40l26->asp_enable)
 			if (cs40l26_asp_start(cs40l26))
 				return;
@@ -962,7 +942,7 @@ static int cs40l26_handle_irq1(struct cs40l26_private *cs40l26,
 				CS40L26_WKSRC_STS_SHIFT);
 
 		ret = cl_dsp_get_reg(cs40l26->dsp, "LAST_WAKESRC_CTL",
-				CL_DSP_XM_UNPACKED_TYPE, cs40l26->fw.id, &reg);
+				CL_DSP_XM_UNPACKED_TYPE, cs40l26->fw_id, &reg);
 		if (ret)
 			goto err;
 
@@ -1058,9 +1038,13 @@ static int cs40l26_handle_irq1(struct cs40l26_private *cs40l26,
 		dev_dbg(dev, "Virtual 1 MBOX write occurred\n");
 		break;
 	case CS40L26_IRQ1_VIRTUAL2_MBOX_WR:
-		regmap_write(cs40l26->regmap, CS40L26_IRQ1_EINT_1, BIT(irq1));
+		ret = regmap_write(cs40l26->regmap, CS40L26_IRQ1_EINT_1, BIT(irq1));
+		if (ret) {
+			dev_err(dev, "Failed to clear Mailbox IRQ\n");
+			goto err;
+		}
+
 		return cs40l26_handle_mbox_buffer(cs40l26);
-		break;
 	default:
 		dev_err(dev, "Unrecognized IRQ1 EINT1 status\n");
 		return -EINVAL;
@@ -1206,8 +1190,9 @@ static irqreturn_t cs40l26_irq(int irq, void *data)
 	unsigned long num_irq;
 	int ret;
 
-	if (pm_runtime_get_sync(dev) < 0) {
-		cs40l26_resume_error_handle(dev);
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0) {
+		cs40l26_resume_error_handle(dev, ret);
 
 		dev_err(dev, "Interrupts missed\n");
 
@@ -1293,8 +1278,8 @@ static irqreturn_t cs40l26_irq(int irq, void *data)
 err:
 	mutex_unlock(&cs40l26->lock);
 
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
+	cs40l26_pm_exit(dev);
+
 	/* if an error has occurred, all IRQs have not been successfully
 	 * processed; however, IRQ_HANDLED is still returned if at least one
 	 * interrupt request generated by CS40L26 was handled successfully.
@@ -1325,7 +1310,7 @@ static int cs40l26_pseq_find_end(struct cs40l26_private *cs40l26,
 	return 0;
 }
 
-static int cs40l26_pseq_write(struct cs40l26_private *cs40l26, u32 addr,
+int cs40l26_pseq_write(struct cs40l26_private *cs40l26, u32 addr,
 		u32 data, bool update, u8 op_code)
 {
 	struct device *dev = cs40l26->dev;
@@ -1337,6 +1322,22 @@ static int cs40l26_pseq_write(struct cs40l26_private *cs40l26, u32 addr,
 	int num_op_words;
 	u32 *op_words;
 	int ret;
+
+
+	/*
+	 * Due to a bug in the DSP ROM, if data[23] = 1 for a WRITE_FULL
+	 * operation, then, when the DSP power-on write sequencer
+	 * actually applies these writes when coming out of hibernate,
+	 * the DSP sign-extends bit 23 to bits[31:24]. So, warn if it
+	 * appears the PSEQ will not function as expected.
+	 */
+	if ((op_code == CS40L26_PSEQ_OP_WRITE_FULL) &&
+				(data & BIT(23)) &&
+				(((data & GENMASK(31, 24)) >> 24) != 0xFF)) {
+		dev_warn(dev,
+			"PSEQ to set data[31:24] to 0xFF reg: %08X, data: %08X",
+								addr, data);
+	}
 
 	if (op_code == CS40L26_PSEQ_OP_WRITE_FULL) {
 		num_op_words = CS40L26_PSEQ_OP_WRITE_FULL_WORDS;
@@ -1451,6 +1452,7 @@ op_words_free:
 
 	return ret;
 }
+EXPORT_SYMBOL(cs40l26_pseq_write);
 
 static int cs40l26_pseq_multi_write(struct cs40l26_private *cs40l26,
 		const struct reg_sequence *reg_seq, int num_regs, bool update,
@@ -1626,8 +1628,27 @@ static int cs40l26_irq_update_mask(struct cs40l26_private *cs40l26, u32 reg,
 		return ret;
 	}
 
-	return cs40l26_pseq_write(cs40l26, reg,
-			new_mask, true, CS40L26_PSEQ_OP_WRITE_FULL);
+	if (bit_mask & GENMASK(31, 16)) {
+		ret = cs40l26_pseq_write(cs40l26, reg,
+			(new_mask & GENMASK(31, 16)) >> 16,
+			true, CS40L26_PSEQ_OP_WRITE_H16);
+		if (ret) {
+			dev_err(cs40l26->dev, "Failed to update IRQ mask H16");
+			return ret;
+		}
+	}
+
+	if (bit_mask & GENMASK(15, 0)) {
+		ret = cs40l26_pseq_write(cs40l26, reg,
+			(new_mask & GENMASK(15, 0)),
+			true, CS40L26_PSEQ_OP_WRITE_L16);
+		if (ret) {
+			dev_err(cs40l26->dev, "Failed to update IRQ mask L16");
+			return ret;
+		}
+	}
+
+	return ret;
 }
 
 static int cs40l26_buzzgen_set(struct cs40l26_private *cs40l26, u16 freq,
@@ -1676,11 +1697,12 @@ static int cs40l26_buzzgen_set(struct cs40l26_private *cs40l26, u16 freq,
 static int cs40l26_map_gpi_to_haptic(struct cs40l26_private *cs40l26,
 				u32 index, u8 bank, struct ff_effect *effect)
 {
-	int ret;
-	bool edge, ev_handler_bank_ram, owt;
-	u32 reg, write_val;
 	u16 button = effect->trigger.button;
 	u8 gpio = (button & CS40L26_BTN_NUM_MASK) >> CS40L26_BTN_NUM_SHIFT;
+	bool edge, ev_handler_bank_ram, owt, use_timeout;
+	unsigned int fw_rev;
+	u32 reg, write_val;
+	int ret;
 
 	edge = (button & CS40L26_BTN_EDGE_MASK) >> CS40L26_BTN_EDGE_SHIFT;
 
@@ -1714,18 +1736,44 @@ static int cs40l26_map_gpi_to_haptic(struct cs40l26_private *cs40l26,
 			(ev_handler_bank_ram << CS40L26_BTN_BANK_SHIFT) |
 			(owt << CS40L26_BTN_OWT_SHIFT);
 
-	ret = pm_runtime_get_sync(cs40l26->dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(cs40l26->dev);
+	ret = cs40l26_pm_enter(cs40l26->dev);
+	if (ret)
 		return ret;
-	}
 
 	ret = regmap_write(cs40l26->regmap, reg, write_val);
-	if (ret)
+	if (ret) {
 		dev_err(cs40l26->dev, "Failed to update event map\n");
+		goto pm_exit;
+	}
 
-	pm_runtime_mark_last_busy(cs40l26->dev);
-	pm_runtime_put_autosuspend(cs40l26->dev);
+	ret = cl_dsp_fw_rev_get(cs40l26->dsp, &fw_rev);
+	if (ret)
+		goto pm_exit;
+
+	use_timeout = (!cs40l26->calib_fw &&
+			fw_rev >= CS40L26_FW_GPI_TIMEOUT_MIN_REV) ||
+			(cs40l26->calib_fw && fw_rev >=
+			CS40L26_FW_GPI_TIMEOUT_CALIB_MIN_REV);
+
+	if (use_timeout) {
+		ret = cl_dsp_get_reg(cs40l26->dsp, "TIMEOUT_GPI_MS",
+				CL_DSP_XM_UNPACKED_TYPE,
+				CS40L26_VIBEGEN_ALGO_ID, &reg);
+		if (ret)
+			goto pm_exit;
+
+		ret = regmap_write(cs40l26->regmap, reg, effect->replay.length);
+		if (ret)
+			dev_err(cs40l26->dev, "Failed to set GPI timeout\n");
+	}
+
+	if (edge)
+		cs40l26->gpi_ids[CS40L26_GPIO_MAP_A_PRESS] = effect->id;
+	else
+		cs40l26->gpi_ids[CS40L26_GPIO_MAP_A_RELEASE] = effect->id;
+
+pm_exit:
+	cs40l26_pm_exit(cs40l26->dev);
 
 	return ret;
 }
@@ -1737,7 +1785,7 @@ static struct cs40l26_owt *cs40l26_owt_find(struct cs40l26_private *cs40l26,
 
 	if (list_empty(&cs40l26->owt_head)) {
 		dev_err(cs40l26->dev, "OWT list is empty\n");
-		return NULL;
+		return ERR_PTR(-EINVAL);
 	}
 
 	list_for_each_entry(owt, &cs40l26->owt_head, list) {
@@ -1747,7 +1795,7 @@ static struct cs40l26_owt *cs40l26_owt_find(struct cs40l26_private *cs40l26,
 
 	if (owt->effect_id != id) {
 		dev_err(cs40l26->dev, "OWT effect with ID %d not found\n", id);
-		return NULL;
+		return ERR_PTR(-EINVAL);
 	}
 
 	return owt;
@@ -1761,8 +1809,9 @@ static void cs40l26_set_gain_worker(struct work_struct *work)
 	u32 reg;
 	int ret;
 
-	if (pm_runtime_get_sync(cs40l26->dev) < 0)
-		return cs40l26_resume_error_handle(cs40l26->dev);
+	ret = cs40l26_pm_enter(cs40l26->dev);
+	if (ret)
+		return;
 
 	mutex_lock(&cs40l26->lock);
 
@@ -1790,8 +1839,7 @@ static void cs40l26_set_gain_worker(struct work_struct *work)
 
 err_mutex:
 	mutex_unlock(&cs40l26->lock);
-	pm_runtime_mark_last_busy(cs40l26->dev);
-	pm_runtime_put_autosuspend(cs40l26->dev);
+	cs40l26_pm_exit(cs40l26->dev);
 }
 
 static void cs40l26_vibe_start_worker(struct work_struct *work)
@@ -1809,8 +1857,9 @@ static void cs40l26_vibe_start_worker(struct work_struct *work)
 
 	dev_dbg(dev, "%s\n", __func__);
 
-	if (pm_runtime_get_sync(dev) < 0)
-		return cs40l26_resume_error_handle(dev);
+	ret = cs40l26_pm_enter(dev);
+	if (ret)
+		return;
 
 	mutex_lock(&cs40l26->lock);
 
@@ -1822,8 +1871,8 @@ static void cs40l26_vibe_start_worker(struct work_struct *work)
 
 	if (is_owt(index)) {
 		owt = cs40l26_owt_find(cs40l26, effect->id);
-		if (owt == NULL) {
-			ret = -ENOMEM;
+		if (IS_ERR(owt)) {
+			ret = PTR_ERR(owt);
 			goto err_mutex;
 		}
 	}
@@ -1879,13 +1928,15 @@ static void cs40l26_vibe_start_worker(struct work_struct *work)
 		goto err_mutex;
 	}
 
-	if (!cs40l26->pdata.vibe_state_reporting)
+	if (!cs40l26->vibe_state_reporting)
 		cs40l26_vibe_state_update(cs40l26,
 				CS40L26_VIBE_STATE_EVENT_MBOX_PLAYBACK);
+
+	reinit_completion(&cs40l26->erase_cont);
 err_mutex:
 	mutex_unlock(&cs40l26->lock);
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
+
+	cs40l26_pm_exit(dev);
 }
 
 static void cs40l26_vibe_stop_worker(struct work_struct *work)
@@ -1896,18 +1947,22 @@ static void cs40l26_vibe_stop_worker(struct work_struct *work)
 
 	dev_dbg(cs40l26->dev, "%s\n", __func__);
 
-	if (pm_runtime_get_sync(cs40l26->dev) < 0)
-		return cs40l26_resume_error_handle(cs40l26->dev);
-
-	mutex_lock(&cs40l26->lock);
-
-	if (cs40l26->vibe_state != CS40L26_VIBE_STATE_HAPTIC)
-		goto mutex_exit;
+	ret = cs40l26_pm_enter(cs40l26->dev);
+	if (ret)
+		return;
 
 	/* wait for SVC init phase to complete */
 	if (cs40l26->delay_before_stop_playback_us)
 		usleep_range(cs40l26->delay_before_stop_playback_us,
 				cs40l26->delay_before_stop_playback_us + 100);
+
+	mutex_lock(&cs40l26->lock);
+
+	if (cs40l26->vibe_state != CS40L26_VIBE_STATE_HAPTIC) {
+		dev_warn(cs40l26->dev, "Attempted stop when vibe_state = %d\n",
+				cs40l26->vibe_state);
+		goto mutex_exit;
+	}
 
 	ret = cs40l26_ack_write(cs40l26, CS40L26_DSP_VIRTUAL1_MBOX_1,
 				CS40L26_STOP_PLAYBACK, CS40L26_DSP_MBOX_RESET);
@@ -1918,8 +1973,7 @@ static void cs40l26_vibe_stop_worker(struct work_struct *work)
 
 mutex_exit:
 	mutex_unlock(&cs40l26->lock);
-	pm_runtime_mark_last_busy(cs40l26->dev);
-	pm_runtime_put_autosuspend(cs40l26->dev);
+	cs40l26_pm_exit(cs40l26->dev);
 }
 
 static void cs40l26_set_gain(struct input_dev *dev, u16 gain)
@@ -1994,28 +2048,28 @@ EXPORT_SYMBOL(cs40l26_get_num_waves);
 static struct cl_dsp_owt_header *cs40l26_header(struct cs40l26_private *cs40l26,
 		u8 index)
 {
-	if (!cs40l26->dsp || !cs40l26->dsp->wt_desc)
-		return NULL;
-
-	if (index >= cs40l26->dsp->wt_desc->owt.nwaves)
-		return NULL;
+	if (!cs40l26->dsp || !cs40l26->dsp->wt_desc ||
+			index >= cs40l26->dsp->wt_desc->owt.nwaves)
+		return ERR_PTR(-EINVAL);
 
 	return &cs40l26->dsp->wt_desc->owt.waves[index];
-
 }
 
-static int cs40l26_owt_get_wlength(struct cs40l26_private *cs40l26, u8 index)
+static int cs40l26_owt_get_wlength(struct cs40l26_private *cs40l26,
+		u8 index, u32 *wlen_whole)
 {
 	struct device *dev = cs40l26->dev;
 	struct cl_dsp_owt_header *entry;
 	struct cl_dsp_memchunk ch;
 
-	if (index == 0)
+	if (index == 0) {
+		*wlen_whole = 0;
 		return 0;
+	}
 
 	entry = cs40l26_header(cs40l26, index);
-	if (entry == NULL)
-		return -EINVAL;
+	if (IS_ERR(entry))
+		return PTR_ERR(entry);
 
 	switch (entry->type) {
 	case WT_TYPE_V6_PCM_F0_REDC:
@@ -2030,7 +2084,7 @@ static int cs40l26_owt_get_wlength(struct cs40l26_private *cs40l26, u8 index)
 	ch = cl_dsp_memchunk_create(entry->data, sizeof(u32));
 
 	/* First 24 bits of each waveform is the length in samples @ 8 kHz */
-	return cl_dsp_memchunk_read(&ch, 24);
+	return cl_dsp_memchunk_read(cs40l26->dsp, &ch, 24, wlen_whole);
 }
 
 static void cs40l26_owt_set_section_info(struct cs40l26_private *cs40l26,
@@ -2053,35 +2107,63 @@ static void cs40l26_owt_set_section_info(struct cs40l26_private *cs40l26,
 	}
 }
 
-static void cs40l26_owt_get_section_info(struct cs40l26_private *cs40l26,
+static int cs40l26_owt_get_section_info(struct cs40l26_private *cs40l26,
 		struct cl_dsp_memchunk *ch,
 		struct cs40l26_owt_section *sections, u8 nsections)
 {
-	int i;
+	int ret = 0, i;
 
 	for (i = 0; i < nsections; i++) {
-		sections[i].amplitude = cl_dsp_memchunk_read(ch, 8);
-		sections[i].index = cl_dsp_memchunk_read(ch, 8);
-		sections[i].repeat = cl_dsp_memchunk_read(ch, 8);
-		sections[i].flags = cl_dsp_memchunk_read(ch, 8);
-		sections[i].delay = cl_dsp_memchunk_read(ch, 16);
+		ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 8,
+				&sections[i].amplitude);
+		if (ret)
+			return ret;
+
+		ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 8,
+				&sections[i].index);
+		if (ret)
+			return ret;
+
+		ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 8,
+				&sections[i].repeat);
+		if (ret)
+			return ret;
+
+		ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 8,
+				&sections[i].flags);
+		if (ret)
+			return ret;
+
+		ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 16,
+				&sections[i].delay);
+		if (ret)
+			return ret;
 
 		if (sections[i].flags & CS40L26_WT_TYPE10_COMP_DURATION_FLAG) {
-			cl_dsp_memchunk_read(ch, 8); /* Skip padding */
-			sections[i].duration = cl_dsp_memchunk_read(ch, 16);
+			/* Skip padding */
+			ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 8, NULL);
+			if (ret)
+				return ret;
+
+			ret = cl_dsp_memchunk_read(cs40l26->dsp, ch, 16,
+					&sections[i].duration);
+			if (ret)
+				return ret;
 		}
 	}
+
+	return ret;
 }
 
 static int cs40l26_owt_calculate_wlength(struct cs40l26_private *cs40l26,
 	u8 nsections, u8 global_rep, u8 *data, u32 data_size_bytes,
 	u32 *owt_wlen)
 {
-	struct cl_dsp_memchunk ch;
-	u32 total_len = 0, section_len = 0, loop_len = 0;
+	u32 total_len = 0, section_len = 0, loop_len = 0, wlen_whole = 0;
 	bool in_loop = false;
+	int ret = 0, i;
 	struct cs40l26_owt_section *sections;
-	int ret = 0, i, wlen_whole;
+	struct cl_dsp_memchunk ch;
 	u32 dlen, wlen;
 
 	if (nsections < 1) {
@@ -2095,16 +2177,19 @@ static int cs40l26_owt_calculate_wlength(struct cs40l26_private *cs40l26,
 		return -ENOMEM;
 
 	ch = cl_dsp_memchunk_create((void *) data, data_size_bytes);
-	cs40l26_owt_get_section_info(cs40l26, &ch, sections, nsections);
+	ret = cs40l26_owt_get_section_info(cs40l26, &ch, sections, nsections);
+	if (ret) {
+		dev_err(cs40l26->dev, "Failed to get section info\n");
+		goto err_free;
+	}
 
 	for (i = 0; i < nsections; i++) {
-		wlen_whole = cs40l26_owt_get_wlength(cs40l26,
-				sections[i].index);
-		if (wlen_whole < 0) {
+		ret = cs40l26_owt_get_wlength(cs40l26, sections[i].index,
+				&wlen_whole);
+		if (ret < 0) {
 			dev_err(cs40l26->dev,
 					"Failed to get wlength for index %u\n",
 					sections[i].index);
-			ret = wlen_whole;
 			goto err_free;
 		}
 
@@ -2183,11 +2268,9 @@ static int cs40l26_owt_upload(struct cs40l26_private *cs40l26, u8 *data,
 	unsigned int write_reg, reg, wt_offset, wt_size_words, wt_base;
 	int ret;
 
-	ret = pm_runtime_get_sync(dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(dev);
+	ret = cs40l26_pm_enter(dev);
+	if (ret)
 		return ret;
-	}
 
 	ret = cl_dsp_get_reg(dsp, "OWT_NEXT_XM", CL_DSP_XM_UNPACKED_TYPE,
 			CS40L26_VIBEGEN_ALGO_ID, &reg);
@@ -2240,8 +2323,7 @@ static int cs40l26_owt_upload(struct cs40l26_private *cs40l26, u8 *data,
 			data_size_bytes, write_reg);
 
 err_pm:
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
+	cs40l26_pm_exit(dev);
 
 	return ret;
 }
@@ -2253,21 +2335,26 @@ static u8 *cs40l26_ncw_amp_scaling(struct cs40l26_private *cs40l26, u8 amp,
 	struct cl_dsp_memchunk in_ch, out_ch;
 	u16 amp_product;
 	u8 *out_data;
-	int i;
+	int i, ret;
 
 	if (nsections <= 0) {
 		dev_err(cs40l26->dev, "Too few sections for NCW\n");
-		return NULL;
+		return ERR_PTR(-EINVAL);
 	}
 
 	sections = kcalloc(nsections, sizeof(struct cs40l26_owt_section),
 			GFP_KERNEL);
 	if (!sections)
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 
 	in_ch = cl_dsp_memchunk_create(in_data, data_bytes);
 
-	cs40l26_owt_get_section_info(cs40l26, &in_ch, sections, nsections);
+	ret = cs40l26_owt_get_section_info(cs40l26, &in_ch, sections,
+			nsections);
+	if (ret) {
+		dev_err(cs40l26->dev, "Failed to get section info\n");
+		return ERR_PTR(ret);
+	}
 
 	for (i = 0; i < nsections; i++) {
 		if (sections[i].index != 0) {
@@ -2278,15 +2365,13 @@ static u8 *cs40l26_ncw_amp_scaling(struct cs40l26_private *cs40l26, u8 amp,
 	}
 
 	out_data = kcalloc(data_bytes, sizeof(u8), GFP_KERNEL);
-	if (!out_data)
-		goto sections_free;
+	if (!out_data) {
+		kfree(sections);
+		return ERR_PTR(-ENOMEM);
+	}
 
 	out_ch = cl_dsp_memchunk_create((void *) out_data, data_bytes);
 	cs40l26_owt_set_section_info(cs40l26, &out_ch, sections, nsections);
-
-
-sections_free:
-	kfree(sections);
 
 	return out_data;
 }
@@ -2304,8 +2389,8 @@ static int cs40l26_owt_comp_data_size(struct cs40l26_private *cs40l26,
 		}
 
 		header = cs40l26_header(cs40l26, sections[i].index);
-		if (header == NULL)
-			return -ENOMEM;
+		if (IS_ERR(header))
+			return PTR_ERR(header);
 
 		if (header->type == WT_TYPE_V6_COMPOSITE) {
 			size += (header->size - 2) * 4;
@@ -2323,7 +2408,8 @@ static int cs40l26_owt_comp_data_size(struct cs40l26_private *cs40l26,
 }
 
 static int cs40l26_refactor_owt(struct cs40l26_private *cs40l26, s16 *in_data,
-		u32 in_data_nibbles, bool pwle, u8 **out_data)
+		u32 in_data_nibbles, bool pwle, bool svc_waveform,
+		u8 **out_data)
 {
 	u8 nsections, global_rep, out_nsections = 0;
 	int ret = 0, pos_byte = 0, in_pos_nib = 2;
@@ -2350,10 +2436,17 @@ static int cs40l26_refactor_owt(struct cs40l26_private *cs40l26, s16 *in_data,
 		out_ch = cl_dsp_memchunk_create((void *) *out_data,
 					out_data_bytes);
 		cl_dsp_memchunk_write(&out_ch, 16,
-					CS40L26_WT_HEADER_DEFAULT_FLAGS);
+					CS40L26_WT_HEADER_DEFAULT_FLAGS |
+					(svc_waveform ?
+					CS40L26_OWT_SVC_METADATA : 0));
 		cl_dsp_memchunk_write(&out_ch, 8, WT_TYPE_V6_PWLE);
-		cl_dsp_memchunk_write(&out_ch, 24, CS40L26_WT_HEADER_OFFSET);
-		cl_dsp_memchunk_write(&out_ch, 24, in_data_bytes / 4);
+		cl_dsp_memchunk_write(&out_ch, 24, CS40L26_WT_HEADER_OFFSET +
+					(svc_waveform ?
+					CS40L26_WT_METADATA_OFFSET : 0));
+		cl_dsp_memchunk_write(&out_ch, 24, (in_data_bytes / 4) -
+					(svc_waveform ?
+					CS40L26_WT_METADATA_OFFSET : 0));
+
 
 		memcpy(*out_data + out_ch.bytes, in_data, in_data_bytes);
 
@@ -2361,16 +2454,29 @@ static int cs40l26_refactor_owt(struct cs40l26_private *cs40l26, s16 *in_data,
 	}
 
 	ch = cl_dsp_memchunk_create((void *) in_data, in_data_bytes);
-	cl_dsp_memchunk_read(&ch, 8); /* Skip padding */
-	nsections = cl_dsp_memchunk_read(&ch, 8);
-	global_rep = cl_dsp_memchunk_read(&ch, 8);
+	/* Skip padding */
+	ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 8, NULL);
+	if (ret)
+		return ret;
+
+	ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 8, &nsections);
+	if (ret)
+		return ret;
+
+	ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 8, &global_rep);
+	if (ret)
+		return ret;
 
 	sections = kcalloc(nsections, sizeof(struct cs40l26_owt_section),
 			GFP_KERNEL);
 	if (!sections)
 		return -ENOMEM;
 
-	cs40l26_owt_get_section_info(cs40l26, &ch, sections, nsections);
+	ret = cs40l26_owt_get_section_info(cs40l26, &ch, sections, nsections);
+	if (ret) {
+		dev_err(cs40l26->dev, "Failed to get section info\n");
+		return ret;
+	}
 
 	data_bytes = cs40l26_owt_comp_data_size(cs40l26, nsections,
 			sections);
@@ -2410,18 +2516,33 @@ static int cs40l26_refactor_owt(struct cs40l26_private *cs40l26, s16 *in_data,
 		}
 
 		header = cs40l26_header(cs40l26, sections[i].index);
-		if (header == NULL) {
-			ret = -ENOMEM;
+		if (IS_ERR(header)) {
+			ret = PTR_ERR(header);
 			goto data_err_free;
 		}
 
 		if (header->type == WT_TYPE_V6_COMPOSITE) {
 			ch = cl_dsp_memchunk_create(header->data, 8);
-			cl_dsp_memchunk_read(&ch, 24); /* Skip Wlength */
-			cl_dsp_memchunk_read(&ch, 8); /* Skip Padding */
-			ncw_nsections = cl_dsp_memchunk_read(&ch, 8);
+			/* Skip Wlength */
+			ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 24, NULL);
+			if (ret)
+				return ret;
 
-			ncw_global_rep = cl_dsp_memchunk_read(&ch, 8);
+			/* Skip Padding */
+			ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 8, NULL);
+			if (ret)
+				return ret;
+
+			ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 8,
+					&ncw_nsections);
+			if (ret)
+				return ret;
+
+			ret = cl_dsp_memchunk_read(cs40l26->dsp, &ch, 8,
+					&ncw_global_rep);
+			if (ret)
+				return ret;
+
 			if (ncw_global_rep != 0) {
 				dev_err(dev,
 					"No NCW support for outer repeat\n");
@@ -2435,8 +2556,8 @@ static int cs40l26_refactor_owt(struct cs40l26_private *cs40l26, s16 *in_data,
 			ncw_data = cs40l26_ncw_amp_scaling(cs40l26,
 					sections[i].amplitude, ncw_nsections,
 					header->data + 8, ncw_bytes);
-			if (ncw_data == NULL) {
-				ret = -ENOMEM;
+			if (IS_ERR(ncw_data)) {
+				ret = PTR_ERR(ncw_data);
 				goto data_err_free;
 			}
 
@@ -2602,10 +2723,11 @@ static void cs40l26_upload_worker(struct work_struct *work)
 	u32 trigger_index, min_index, max_index, nwaves;
 	struct ff_effect *effect;
 	u16 index, bank;
-	bool pwle;
+	bool pwle, svc_waveform;
 
-	if (pm_runtime_get_sync(cdev) < 0)
-		return cs40l26_resume_error_handle(cdev);
+	ret = cs40l26_pm_enter(cdev);
+	if (ret)
+		return;
 
 	mutex_lock(&cs40l26->lock);
 
@@ -2617,16 +2739,26 @@ static void cs40l26_upload_worker(struct work_struct *work)
 		goto out_mutex;
 	}
 
+	if (is_owt(cs40l26->trigger_indices[effect->id])) {
+		dev_err(cdev, "Open Wavetable effects cannot be edited\n");
+		ret = -EPERM;
+		goto out_mutex;
+	}
+
 	switch (effect->u.periodic.waveform) {
 	case FF_CUSTOM:
-		pwle = (cs40l26->raw_custom_data[0] == 0x0000) ? false : true;
+		pwle = (cs40l26->raw_custom_data[0] ==
+			CS40L26_WT_TYPE10_COMP_BUFFER) ? false : true;
+		svc_waveform = (cs40l26->raw_custom_data[0] ==
+			CS40L26_SVC_ID) ? true : false;
 
 		len = effect->u.periodic.custom_len;
 
 		if (len > CS40L26_CUSTOM_DATA_SIZE) {
 			refactored_size = cs40l26_refactor_owt(cs40l26,
-				cs40l26->raw_custom_data, len, pwle,
-				&refactored_data);
+				cs40l26->raw_custom_data, len,
+						pwle, svc_waveform,
+						&refactored_data);
 
 			if (refactored_size <= 0) {
 				dev_err(cdev,
@@ -2732,8 +2864,8 @@ out_free:
 
 out_mutex:
 	mutex_unlock(&cs40l26->lock);
-	pm_runtime_mark_last_busy(cdev);
-	pm_runtime_put_autosuspend(cdev);
+
+	cs40l26_pm_exit(cdev);
 
 	cs40l26->upload_ret = ret;
 }
@@ -2778,6 +2910,7 @@ static int cs40l26_upload_effect(struct input_dev *dev,
 out_free:
 	memset(&cs40l26->upload_effect, 0, sizeof(struct ff_effect));
 	kfree(cs40l26->raw_custom_data);
+	cs40l26->raw_custom_data = NULL;
 
 	return ret;
 }
@@ -2791,49 +2924,43 @@ const struct attribute_group *cs40l26_dev_attr_groups[] = {
 };
 #endif
 
-static int cs40l26_clear_gpi_event_reg(struct cs40l26_private *cs40l26, u32 reg)
+static enum cs40l26_gpio_map cs40l26_map_get(struct cs40l26_private *cs40l26,
+		int effect_id)
 {
-	struct regmap *regmap = cs40l26->regmap;
-	int ret;
+	if (cs40l26->gpi_ids[CS40L26_GPIO_MAP_A_PRESS] == effect_id)
+		return CS40L26_GPIO_MAP_A_PRESS;
+	else if (cs40l26->gpi_ids[CS40L26_GPIO_MAP_A_RELEASE] == effect_id)
+		return CS40L26_GPIO_MAP_A_RELEASE;
 
-	ret = regmap_write(regmap, reg, CS40L26_EVENT_MAP_GPI_EVENT_DISABLE);
-	if (ret)
-		dev_err(cs40l26->dev, "Failed to clear gpi reg: %08X", reg);
-
-	return ret;
+	return CS40L26_GPIO_MAP_INVALID;
 }
 
 static int cs40l26_erase_gpi_mapping(struct cs40l26_private *cs40l26,
-								int effect_id)
+		enum cs40l26_gpio_map mapping)
 {
-	struct device *dev = cs40l26->dev;
-	u32 index = cs40l26->trigger_indices[effect_id];
-	u8 trigger_index, gpi_index;
-	u32 reg, val;
-	int i, ret;
+	int ret = 0;
+	u32 reg;
 
-	trigger_index = index & 0xFF;
+	if (mapping == CS40L26_GPIO_MAP_A_PRESS)
+		reg = CS40L26_A1_EVENT_MAP_1;
+	else if (mapping == CS40L26_GPIO_MAP_A_RELEASE)
+		reg = CS40L26_A1_EVENT_MAP_2;
+	else
+		ret = -EINVAL;
 
-	for (i = 0; i < CS40L26_EVENT_MAP_NUM_GPI_REGS; i++) {
-		reg = cs40l26->event_map_base + (i * 4);
-		ret = regmap_read(cs40l26->regmap, reg, &val);
-		if (ret) {
-			dev_err(dev, "Failed to read gpi event reg: %u",  reg);
-			return ret;
-		}
-		gpi_index = val & 0xFF;
-
-		if (is_buzz(index) ||
-			(is_owt(index) && val & CS40L26_BTN_OWT_MASK) ||
-			(is_ram(index) && val & CS40L26_BTN_BANK_MASK) ||
-			(is_rom(index) && ~val & CS40L26_BTN_BANK_MASK)) {
-			if (trigger_index == gpi_index) {
-				ret = cs40l26_clear_gpi_event_reg(cs40l26, reg);
-				if (ret)
-					return ret;
-			}
-		}
+	if (ret) {
+		dev_err(cs40l26->dev, "Invalid GPI mapping %u\n", mapping);
+		return ret;
 	}
+
+	ret = regmap_write(cs40l26->regmap, reg, CS40L26_EVENT_MAP_GPI_DISABLE);
+	if (ret) {
+		dev_err(cs40l26->dev, "Failed to clear GPI mapping %u\n",
+				mapping);
+		return ret;
+	}
+
+	cs40l26->gpi_ids[mapping] = -1;
 
 	return 0;
 }
@@ -2853,8 +2980,8 @@ static int cs40l26_erase_owt(struct cs40l26_private *cs40l26, int effect_id)
 	int ret;
 
 	owt = cs40l26_owt_find(cs40l26, effect_id);
-	if (owt == NULL)
-		return -ENOMEM;
+	if (IS_ERR(owt))
+		return PTR_ERR(owt);
 
 	cmd |= (owt->trigger_index & 0xFF);
 
@@ -2872,6 +2999,8 @@ static int cs40l26_erase_owt(struct cs40l26_private *cs40l26, int effect_id)
 		}
 	}
 
+	cs40l26->trigger_indices[effect_id] = 0;
+
 	list_del(&owt->list);
 	kfree(owt);
 	cs40l26->num_owt_effects--;
@@ -2879,49 +3008,63 @@ static int cs40l26_erase_owt(struct cs40l26_private *cs40l26, int effect_id)
 	return 0;
 }
 
-
 static void cs40l26_erase_worker(struct work_struct *work)
 {
 	struct cs40l26_private *cs40l26 = container_of(work,
 			struct cs40l26_private, erase_work);
 	int ret = 0;
+	enum cs40l26_gpio_map mapping;
 	int effect_id;
+	u16 duration;
 	u32 index;
 
-	if (pm_runtime_get_sync(cs40l26->dev) < 0)
-		return cs40l26_resume_error_handle(cs40l26->dev);
+	ret = cs40l26_pm_enter(cs40l26->dev);
+	if (ret)
+		return;
 
 	mutex_lock(&cs40l26->lock);
 
 	effect_id = cs40l26->erase_effect->id;
 	index = cs40l26->trigger_indices[effect_id];
+	duration = (cs40l26->erase_effect->replay.length == 0) ?
+		CS40L26_MAX_WAIT_VIBE_COMPLETE_MS :
+		cs40l26->erase_effect->replay.length + CS40L26_ERASE_BUFFER_MS;
+
+	/* Check for ongoing effect playback. */
+	if (cs40l26->vibe_state == CS40L26_VIBE_STATE_HAPTIC) {
+		/* Wait for effect to complete. */
+		mutex_unlock(&cs40l26->lock);
+		if (!wait_for_completion_timeout(&cs40l26->erase_cont,
+				msecs_to_jiffies(duration))) {
+			ret = -ETIME;
+			dev_err(cs40l26->dev, "Failed to erase effect: %d",
+					ret);
+			goto pm_err;
+		}
+		mutex_lock(&cs40l26->lock);
+	}
 
 	dev_dbg(cs40l26->dev, "%s: effect ID = %d\n", __func__, effect_id);
 
-	if (is_owt(index)) {
+	mapping = cs40l26_map_get(cs40l26, effect_id);
+	if (mapping != CS40L26_GPIO_MAP_INVALID) {
+		ret = cs40l26_erase_gpi_mapping(cs40l26, mapping);
+		if (ret)
+			goto out_mutex;
+	}
+
+	if (is_owt(index))
 		ret = cs40l26_erase_owt(cs40l26, effect_id);
-		if (ret)
-			dev_err(cs40l26->dev, "Failed to erase OWT effect: %d",
-									ret);
-		goto out_mutex;
-	}
-
-	if (is_buzz(index)) {
+	else if (is_buzz(index))
 		ret = cs40l26_erase_buzz(cs40l26, effect_id);
-		if (ret)
-			dev_err(cs40l26->dev, "Failed to erase buzz effect: %d",
-									ret);
-		goto out_mutex;
-	}
 
-	ret = cs40l26_erase_gpi_mapping(cs40l26, effect_id);
 	if (ret)
-		dev_err(cs40l26->dev, "Failed to erase gpi mapping: %d", ret);
+		dev_err(cs40l26->dev, "Failed to erase effect: %d", ret);
 
 out_mutex:
 	mutex_unlock(&cs40l26->lock);
-	pm_runtime_mark_last_busy(cs40l26->dev);
-	pm_runtime_put_autosuspend(cs40l26->dev);
+pm_err:
+	cs40l26_pm_exit(cs40l26->dev);
 
 	cs40l26->erase_ret = ret;
 }
@@ -3038,7 +3181,8 @@ static int cs40l26_part_num_resolve(struct cs40l26_private *cs40l26)
 	}
 
 	val &= CS40L26_DEVID_MASK;
-	if (val != CS40L26_DEVID_A && val != CS40L26_DEVID_B) {
+	if (val != CS40L26_DEVID_A && val != CS40L26_DEVID_B && val !=
+			CS40L26_DEVID_L27_A && val != CS40L26_DEVID_L27_B) {
 		dev_err(dev, "Invalid device ID: 0x%06X\n", val);
 		return -EINVAL;
 	}
@@ -3052,7 +3196,7 @@ static int cs40l26_part_num_resolve(struct cs40l26_private *cs40l26)
 	}
 
 	val &= CS40L26_REVID_MASK;
-	if (val == CS40L26_REVID_A1) {
+	if (val == CS40L26_REVID_A1 || val == CS40L26_REVID_B0) {
 		cs40l26->revid = val;
 	} else {
 		dev_err(dev, "Invalid device revision: 0x%02X\n", val);
@@ -3065,93 +3209,16 @@ static int cs40l26_part_num_resolve(struct cs40l26_private *cs40l26)
 	return 0;
 }
 
-static int cs40l26_cl_dsp_init(struct cs40l26_private *cs40l26, u32 id)
-{
-	int ret = 0, i;
-
-	if (cs40l26->dsp) {
-		ret = cl_dsp_destroy(cs40l26->dsp);
-		if (ret) {
-			dev_err(cs40l26->dev,
-				"Failed to destroy existing DSP structure\n");
-			return ret;
-		}
-		cs40l26->dsp = NULL;
-	}
-
-	cs40l26->dsp = cl_dsp_create(cs40l26->dev, cs40l26->regmap);
-	if (!cs40l26->dsp) {
-		dev_err(cs40l26->dev, "Failed to allocate space for DSP\n");
-		return -ENOMEM;
-	}
-
-	if (cs40l26->fw_mode == CS40L26_FW_MODE_ROM) {
-		cs40l26->fw.id = CS40L26_FW_ID;
-		cs40l26->fw.min_rev = CS40L26_FW_ROM_MIN_REV;
-		cs40l26->fw.num_coeff_files = 0;
-	} else {
-		cs40l26->fw.id = id;
-
-		if (id == CS40L26_FW_ID) {
-			cs40l26->fw.min_rev = CS40L26_FW_A1_RAM_MIN_REV;
-			cs40l26->fw.num_coeff_files = CS40L26_TUNING_FILES_RT;
-		} else if (id == CS40L26_FW_CALIB_ID) {
-			cs40l26->fw.min_rev = CS40L26_FW_CALIB_MIN_REV;
-			cs40l26->fw.num_coeff_files = CS40L26_TUNING_FILES_CAL;
-		} else {
-			dev_err(cs40l26->dev, "Invalid firmware ID 0x%06X\n",
-					id);
-			return -EINVAL;
-		}
-
-		if (!cs40l26->fw.coeff_files)
-			cs40l26->fw.coeff_files = devm_kcalloc(cs40l26->dev,
-				cs40l26->fw.num_coeff_files, sizeof(char *),
-				GFP_KERNEL);
-
-		for (i = 0; i < cs40l26->fw.num_coeff_files; i++) {
-			if (!cs40l26->fw.coeff_files[i]) {
-				cs40l26->fw.coeff_files[i] =
-					devm_kzalloc(cs40l26->dev,
-					CS40L26_TUNING_FILE_NAME_MAX_LEN,
-					GFP_KERNEL);
-			} else {
-				memset(cs40l26->fw.coeff_files[i], 0,
-					CS40L26_TUNING_FILE_NAME_MAX_LEN);
-			}
-		}
-
-		strscpy(cs40l26->fw.coeff_files[0], CS40L26_WT_FILE_NAME,
-				CS40L26_WT_FILE_NAME_LEN);
-
-		if (id == CS40L26_FW_ID) {
-			strscpy(cs40l26->fw.coeff_files[1],
-					CS40L26_A2H_TUNING_FILE_NAME,
-					CS40L26_A2H_TUNING_FILE_NAME_LEN);
-			strscpy(cs40l26->fw.coeff_files[2],
-					CS40L26_SVC_TUNING_FILE_NAME,
-					CS40L26_SVC_TUNING_FILE_NAME_LEN);
-			strscpy(cs40l26->fw.coeff_files[3],
-					CS40L26_DVL_FILE_NAME,
-					CS40L26_DVL_FILE_NAME_LEN);
-		} else {
-			strscpy(cs40l26->fw.coeff_files[1],
-					CS40L26_CALIB_BIN_FILE_NAME,
-					CS40L26_CALIB_BIN_FILE_NAME_LEN);
-		}
-
-		ret = cl_dsp_wavetable_create(cs40l26->dsp,
-				CS40L26_VIBEGEN_ALGO_ID, CS40L26_WT_NAME_XM,
-				CS40L26_WT_NAME_YM, CS40L26_WT_FILE_NAME);
-	}
-
-	return ret;
-}
-
 static int cs40l26_wksrc_config(struct cs40l26_private *cs40l26)
 {
-	u8 mask_wksrc = (cs40l26->devid == CS40L26_DEVID_A) ? 1 : 0;
+	u8 mask_wksrc;
 	u32 val, mask;
+
+	if (cs40l26->devid == CS40L26_DEVID_A ||
+			cs40l26->devid == CS40L26_DEVID_L27_A)
+		mask_wksrc = 1;
+	else
+		mask_wksrc = 0;
 
 	val = BIT(CS40L26_IRQ1_WKSRC_STS_SPI) |
 			(mask_wksrc << CS40L26_IRQ1_WKSRC_STS_GPIO2) |
@@ -3171,9 +3238,15 @@ static int cs40l26_wksrc_config(struct cs40l26_private *cs40l26)
 
 static int cs40l26_gpio_config(struct cs40l26_private *cs40l26)
 {
-	u32 mask_gpio = (cs40l26->devid == CS40L26_DEVID_A) ? 1 : 0;
 	u32 val, mask;
+	u8 mask_gpio;
 	int ret;
+
+	if (cs40l26->devid == CS40L26_DEVID_A ||
+			cs40l26->devid == CS40L26_DEVID_L27_A)
+		mask_gpio = 1;
+	else
+		mask_gpio = 0;
 
 	ret = cl_dsp_get_reg(cs40l26->dsp, "ENT_MAP_TABLE_EVENT_DATA_PACKED",
 			CL_DSP_XM_UNPACKED_TYPE, CS40L26_EVENT_HANDLER_ALGO_ID,
@@ -3239,15 +3312,15 @@ static int cs40l26_brownout_prevention_init(struct cs40l26_private *cs40l26)
 			return ret;
 		}
 
-		if (cs40l26->pdata.vbbr_thld) {
-			if (cs40l26->pdata.vbbr_thld
+		if (cs40l26->pdata.vbbr_thld_mv) {
+			if (cs40l26->pdata.vbbr_thld_mv
 					>= CS40L26_VBBR_THLD_MV_MAX)
 				vbbr_thld = CS40L26_VBBR_THLD_MAX;
-			else if (cs40l26->pdata.vbbr_thld
+			else if (cs40l26->pdata.vbbr_thld_mv
 					<= CS40L26_VBBR_THLD_MV_MIN)
 				vbbr_thld = CS40L26_VBBR_THLD_MIN;
 			else
-				vbbr_thld = cs40l26->pdata.vbbr_thld /
+				vbbr_thld = cs40l26->pdata.vbbr_thld_mv /
 					CS40L26_VBBR_THLD_MV_STEP;
 
 			val &= ~CS40L26_VBBR_THLD_MASK;
@@ -3323,8 +3396,15 @@ static int cs40l26_brownout_prevention_init(struct cs40l26_private *cs40l26)
 			return ret;
 		}
 
-		ret = cs40l26_pseq_write(cs40l26, CS40L26_VBBR_CONFIG, val,
-				true, CS40L26_PSEQ_OP_WRITE_FULL);
+		ret = cs40l26_pseq_write(cs40l26, CS40L26_VBBR_CONFIG,
+				(val & GENMASK(31, 16)) >> 16,
+				true, CS40L26_PSEQ_OP_WRITE_H16);
+		if (ret)
+			return ret;
+
+		ret = cs40l26_pseq_write(cs40l26, CS40L26_VBBR_CONFIG,
+				(val & GENMASK(15, 0)),
+				true, CS40L26_PSEQ_OP_WRITE_L16);
 		if (ret)
 			return ret;
 	}
@@ -3339,17 +3419,20 @@ static int cs40l26_brownout_prevention_init(struct cs40l26_private *cs40l26)
 		pseq_mask |= BIT(CS40L26_IRQ2_VPBR_ATT_CLR) |
 				BIT(CS40L26_IRQ2_VPBR_FLAG);
 
-		if (cs40l26->pdata.vpbr_thld) {
-			if (cs40l26->pdata.vpbr_thld
-					>= CS40L26_VPBR_THLD_MV_MAX)
+		if (cs40l26->pdata.vpbr_thld_mv) {
+			if (cs40l26->pdata.vpbr_thld_mv
+					>= CS40L26_VPBR_THLD_MV_MAX) {
 				vpbr_thld = CS40L26_VPBR_THLD_MAX;
-			else if (cs40l26->pdata.vpbr_thld
-					<= CS40L26_VPBR_THLD_MV_MIN)
+			} else if (cs40l26->pdata.vpbr_thld_mv
+					<= CS40L26_VPBR_THLD_MV_MIN) {
 				vpbr_thld = CS40L26_VPBR_THLD_MIN;
-			else
-				vpbr_thld = (cs40l26->pdata.vpbr_thld /
+			} else {
+				vpbr_thld = (cs40l26->pdata.vpbr_thld_mv /
 						CS40L26_VPBR_THLD_MV_DIV)
 						- CS40L26_VPBR_THLD_OFFSET;
+			}
+
+			cs40l26->vpbr_thld = vpbr_thld & CS40L26_VPBR_THLD_MASK;
 
 			val &= ~CS40L26_VPBR_THLD_MASK;
 			val |= (vpbr_thld & CS40L26_VPBR_THLD_MASK);
@@ -3426,51 +3509,21 @@ static int cs40l26_brownout_prevention_init(struct cs40l26_private *cs40l26)
 			return ret;
 		}
 
-		ret = cs40l26_pseq_write(cs40l26, CS40L26_VPBR_CONFIG, val,
-				true, CS40L26_PSEQ_OP_WRITE_FULL);
+		ret = cs40l26_pseq_write(cs40l26, CS40L26_VPBR_CONFIG,
+				(val & GENMASK(31, 16)) >> 16,
+				true, CS40L26_PSEQ_OP_WRITE_H16);
+		if (ret)
+			return ret;
+
+		ret = cs40l26_pseq_write(cs40l26, CS40L26_VPBR_CONFIG,
+				(val & GENMASK(15, 0)),
+				true, CS40L26_PSEQ_OP_WRITE_L16);
 		if (ret)
 			return ret;
 	}
 
 	return cs40l26_irq_update_mask(cs40l26, CS40L26_IRQ1_MASK_2,
 			pseq_val, pseq_mask);
-}
-
-static int cs40l26_verify_fw(struct cs40l26_private *cs40l26)
-{
-	struct cs40l26_fw *fw = &cs40l26->fw;
-	unsigned int val;
-	int ret;
-
-	ret = cl_dsp_fw_id_get(cs40l26->dsp, &val);
-	if (ret)
-		return ret;
-
-	if (val != cs40l26->fw.id) {
-		dev_err(cs40l26->dev, "Invalid firmware ID: 0x%X\n", val);
-		return -EINVAL;
-	}
-
-	ret = cl_dsp_fw_rev_get(cs40l26->dsp, &val);
-	if (ret)
-		return ret;
-
-	if ((val & ~CS40L26_FW_BRANCH_MASK) < fw->min_rev) {
-		dev_err(cs40l26->dev, "Invalid firmware revision: %d.%d.%d\n",
-			(int) CL_DSP_GET_MAJOR(val),
-			(int) CL_DSP_GET_MINOR(val),
-			(int) CL_DSP_GET_PATCH(val));
-		return -EINVAL;
-	}
-
-	dev_info(cs40l26->dev, "Firmware revision %d.%d.%d\n",
-			(int) CL_DSP_GET_MAJOR(val),
-			(int) CL_DSP_GET_MINOR(val),
-			(int) CL_DSP_GET_PATCH(val));
-
-	cs40l26->fw.rev = val;
-
-	return 0;
 }
 
 static int cs40l26_asp_config(struct cs40l26_private *cs40l26)
@@ -3527,6 +3580,26 @@ static int cs40l26_bst_dcm_config(struct cs40l26_private *cs40l26)
 
 		ret = cs40l26_pseq_write(cs40l26, CS40L26_BST_DCM_CTL,
 				val, true, CS40L26_PSEQ_OP_WRITE_FULL);
+	}
+
+	return ret;
+}
+
+static int cs40l26_zero_cross_config(struct cs40l26_private *cs40l26)
+{
+	int ret = 0;
+	u32 reg;
+
+	if (cs40l26->pdata.pwle_zero_cross) {
+		ret = cl_dsp_get_reg(cs40l26->dsp, "PWLE_EXTEND_ZERO_CROSS",
+				CL_DSP_XM_UNPACKED_TYPE, CS40L26_VIBEGEN_ALGO_ID, &reg);
+		if (ret)
+			return ret;
+
+		ret = regmap_write(cs40l26->regmap, reg, 1);
+		if (ret)
+			dev_err(cs40l26->dev, "Failed to set PWLE_EXTEND_ZERO_CROSS\n");
+
 	}
 
 	return ret;
@@ -3765,15 +3838,53 @@ static int cs40l26_handle_errata(struct cs40l26_private *cs40l26)
 		num_writes = CS40L26_ERRATA_A1_EXPL_EN_NUM_WRITES;
 	}
 
-	ret = regmap_register_patch(cs40l26->regmap, cs40l26_a1_errata,
-			num_writes);
-	if (ret) {
-		dev_err(cs40l26->dev, "Failed to patch A1 errata\n");
-		return ret;
-	}
-
 	return cs40l26_pseq_multi_write(cs40l26, cs40l26_a1_errata, num_writes,
 			false, CS40L26_PSEQ_OP_WRITE_FULL);
+}
+
+int cs40l26_dbc_enable(struct cs40l26_private *cs40l26, u32 enable)
+{
+	unsigned int reg;
+	int ret;
+
+	ret = cl_dsp_get_reg(cs40l26->dsp, "FLAGS", CL_DSP_XM_UNPACKED_TYPE,
+			CS40L26_EXT_ALGO_ID, &reg);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(cs40l26->regmap, reg, CS40L26_DBC_ENABLE_MASK,
+			enable << CS40L26_DBC_ENABLE_SHIFT);
+	if (ret)
+		dev_err(cs40l26->dev, "Failed to %s DBC\n",
+				(enable == 1) ? "enable" : "disable");
+
+	return ret;
+}
+EXPORT_SYMBOL(cs40l26_dbc_enable);
+
+static int cs40l26_handle_dbc_defaults(struct cs40l26_private *cs40l26)
+{
+	unsigned int i;
+	u32 val;
+	int ret;
+
+	for (i = 0; i < CS40L26_DBC_NUM_CONTROLS; i++) {
+		val = cs40l26->pdata.dbc_defaults[i];
+
+		if (val != CS40L26_DBC_USE_DEFAULT) {
+			ret = cs40l26_dbc_set(cs40l26, i, val);
+			if (ret)
+				return ret;
+		}
+	}
+
+	if (cs40l26->pdata.dbc_enable_default) {
+		ret = cs40l26_dbc_enable(cs40l26, 1);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
@@ -3784,10 +3895,6 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	u32 reg, nwaves, value;
 	int ret;
 
-	ret = cs40l26_verify_fw(cs40l26);
-	if (ret)
-		return ret;
-
 	ret = regmap_update_bits(regmap, CS40L26_PWRMGT_CTL,
 			CS40L26_MEM_RDY_MASK, 1 << CS40L26_MEM_RDY_SHIFT);
 	if (ret) {
@@ -3795,16 +3902,14 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 		return ret;
 	}
 
-	if (cs40l26->fw_mode == CS40L26_FW_MODE_RAM) {
-		ret = cl_dsp_get_reg(cs40l26->dsp, "CALL_RAM_INIT",
-				CL_DSP_XM_UNPACKED_TYPE, cs40l26->fw.id, &reg);
-		if (ret)
-			return ret;
+	ret = cl_dsp_get_reg(cs40l26->dsp, "CALL_RAM_INIT",
+			CL_DSP_XM_UNPACKED_TYPE, cs40l26->fw_id, &reg);
+	if (ret)
+		return ret;
 
-		ret = cs40l26_dsp_write(cs40l26, reg, 1);
-		if (ret)
-			return ret;
-	}
+	ret = cs40l26_dsp_write(cs40l26, reg, 1);
+	if (ret)
+		return ret;
 
 	cs40l26->fw_loaded = true;
 
@@ -3816,7 +3921,6 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	if (ret)
 		return ret;
 
-
 	ret = cs40l26_handle_errata(cs40l26);
 	if (ret)
 		return ret;
@@ -3825,10 +3929,27 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	if (ret)
 		return ret;
 
-	ret = cs40l26_pm_stdby_timeout_ms_set(cs40l26,
-			CS40L26_PM_TIMEOUT_MS_MAX);
+	ret = cs40l26_pm_state_transition(cs40l26,
+			CS40L26_PM_STATE_PREVENT_HIBERNATE);
 	if (ret)
 		return ret;
+
+	/* ensure firmware running */
+	ret = cl_dsp_get_reg(cs40l26->dsp, "HALO_STATE",
+			     CL_DSP_XM_UNPACKED_TYPE, cs40l26->fw_id, &reg);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(regmap, reg, &val);
+	if (ret) {
+		dev_err(dev, "Failed to read HALO_STATE\n");
+		return ret;
+	}
+
+	if (val != CS40L26_DSP_HALO_STATE_RUN) {
+		dev_err(dev, "Firmware in unexpected state: 0x%X\n", val);
+		return ret;
+	}
 
 	ret = cs40l26_irq_update_mask(cs40l26, CS40L26_IRQ1_MASK_1, 0,
 			BIT(CS40L26_IRQ1_AMP_ERR) | BIT(CS40L26_IRQ1_TEMP_ERR) |
@@ -3855,6 +3976,14 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	if (ret)
 		return ret;
 
+	ret = cs40l26_handle_dbc_defaults(cs40l26);
+	if (ret)
+		return ret;
+
+	ret = cs40l26_zero_cross_config(cs40l26);
+	if (ret)
+		return ret;
+
 	if (!cs40l26->vibe_init_success) {
 		ret = calib_device_tree_config(cs40l26);
 		if (ret)
@@ -3865,47 +3994,16 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	if (ret)
 		return ret;
 
-	ret = cs40l26_pm_stdby_timeout_ms_set(cs40l26,
-			cs40l26->pdata.pm_stdby_timeout_ms);
-	if (ret)
-		return ret;
-
-	/* ensure firmware running */
-	ret = cl_dsp_get_reg(cs40l26->dsp, "HALO_STATE",
-			CL_DSP_XM_UNPACKED_TYPE, cs40l26->fw.id, &reg);
-	if (ret)
-		return ret;
-
-	/* Send prevent hibernate to ensure we can read HALO STATE */
-	ret = cs40l26_pm_state_transition(cs40l26,
-			CS40L26_PM_STATE_PREVENT_HIBERNATE);
-	if (ret)
-		return ret;
-
-	/* ensure firmware running */
-	ret = regmap_read(regmap, reg, &val);
-	if (ret) {
-		dev_err(dev, "Failed to read HALO_STATE\n");
-		return ret;
-	}
-
-	if (val != CS40L26_DSP_HALO_STATE_RUN) {
-		dev_err(dev, "Firmware in unexpected state: 0x%X\n", val);
-		return ret;
-	}
+	cs40l26_pm_runtime_setup(cs40l26);
 
 	ret = cs40l26_pm_state_transition(cs40l26,
 			CS40L26_PM_STATE_ALLOW_HIBERNATE);
 	if (ret)
 		return ret;
 
-	cs40l26_pm_runtime_setup(cs40l26);
-
-	ret = pm_runtime_get_sync(dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(dev);
+	ret = cs40l26_pm_enter(dev);
+	if (ret)
 		return ret;
-	}
 
 	ret = cl_dsp_get_reg(cs40l26->dsp, "TIMEOUT_MS",
 			CL_DSP_XM_UNPACKED_TYPE, CS40L26_VIBEGEN_ALGO_ID, &reg);
@@ -3936,7 +4034,7 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	value = (cs40l26->comp_enable_redc << CS40L26_COMP_EN_REDC_SHIFT) |
 			(cs40l26->comp_enable_f0 << CS40L26_COMP_EN_F0_SHIFT);
 
-	if (cs40l26->fw.id != CS40L26_FW_CALIB_ID) {
+	if (cs40l26->fw_id != CS40L26_FW_CALIB_ID) {
 		ret = cl_dsp_get_reg(cs40l26->dsp, "COMPENSATION_ENABLE",
 				CL_DSP_XM_UNPACKED_TYPE,
 				CS40L26_VIBEGEN_ALGO_ID, &reg);
@@ -3949,8 +4047,7 @@ static int cs40l26_dsp_config(struct cs40l26_private *cs40l26)
 	}
 
 pm_err:
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
+	cs40l26_pm_exit(dev);
 
 	return ret;
 }
@@ -3977,110 +4074,165 @@ static void cs40l26_gain_adjust(struct cs40l26_private *cs40l26, s32 adjust)
 	cs40l26->pdata.asp_scale_pct = total;
 }
 
-static int cs40l26_tuning_select_from_svc_le(struct cs40l26_private *cs40l26)
+int cs40l26_svc_le_estimate(struct cs40l26_private *cs40l26, unsigned int *le)
 {
-	unsigned int reg, le = 0;
-	char svc_bin_file[CS40L26_TUNING_FILE_NAME_MAX_LEN];
-	char wt_bin_file[CS40L26_TUNING_FILE_NAME_MAX_LEN];
-	char n_str[2];
-	int ret, i, j;
-
-	ret = pm_runtime_get_sync(cs40l26->dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(cs40l26->dev);
-		return ret;
-	}
+	struct device *dev = cs40l26->dev;
+	unsigned int reg, le_est = 0;
+	int ret, i;
 
 	ret = cs40l26_ack_write(cs40l26, CS40L26_DSP_VIRTUAL1_MBOX_1,
 			CS40L26_DSP_MBOX_CMD_LE_EST, CS40L26_DSP_MBOX_RESET);
 	if (ret)
-		goto pm_err;
+		return ret;
 
 	ret = cl_dsp_get_reg(cs40l26->dsp, "LE_EST_STATUS",
-			CL_DSP_YM_UNPACKED_TYPE, CS40l26_SVC_ALGO_ID, &reg);
+			     CL_DSP_YM_UNPACKED_TYPE, CS40L26_SVC_ALGO_ID,
+			     &reg);
 	if (ret)
-		goto pm_err;
+		return ret;
 
 	for (i = 0; i < CS40L26_SVC_LE_MAX_ATTEMPTS; i++) {
-		usleep_range(5000, 5100);
-		ret = regmap_read(cs40l26->regmap, reg, &le);
+		usleep_range(CS40L26_SVC_LE_EST_TIME_US,
+				CS40L26_SVC_LE_EST_TIME_US + 100);
+		ret = regmap_read(cs40l26->regmap, reg, &le_est);
 		if (ret) {
-			dev_err(cs40l26->dev, "Failed to get LE_EST_STATUS\n");
-			goto pm_err;
+			dev_err(dev, "Failed to get LE_EST_STATUS\n");
+			return ret;
 		}
 
-		dev_dbg(cs40l26->dev, "Measured LE estimate = 0x%08X\n", le);
+		dev_info(dev, "Measured Le Estimation = %u\n", le_est);
 
-		for (j = 0; j < cs40l26->num_svc_le_vals; j++) {
-			if (le >= cs40l26->svc_le_vals[j]->min &&
-					le <= cs40l26->svc_le_vals[j]->max) {
-				strscpy(svc_bin_file,
-					CS40L26_SVC_TUNING_FILE_PREFIX,
-					CS40L26_SVC_TUNING_FILE_PREFIX_LEN);
-
-				strscpy(wt_bin_file, CS40L26_WT_FILE_PREFIX,
-					CS40L26_WT_FILE_PREFIX_LEN);
-
-				snprintf(n_str, 2, "%d",
-						cs40l26->svc_le_vals[j]->n);
-
-				strncat(svc_bin_file, n_str, 2);
-				strncat(wt_bin_file, n_str, 2);
-
-				cs40l26_gain_adjust(cs40l26,
-					cs40l26->svc_le_vals[j]->gain_adjust);
-
-				break;
-			}
-		}
-		if (j < cs40l26->num_svc_le_vals)
+		if (le_est)
 			break;
 	}
 
-	if (i == CS40L26_SVC_LE_MAX_ATTEMPTS) {
-		dev_warn(cs40l26->dev, "Using default tunings\n");
-	} else {
-		strncat(svc_bin_file, CS40L26_TUNING_FILE_SUFFIX,
-				CS40L26_TUNING_FILE_SUFFIX_LEN);
-		strncat(wt_bin_file, CS40L26_TUNING_FILE_SUFFIX,
-				CS40L26_TUNING_FILE_SUFFIX_LEN);
+	*le = le_est;
 
-		strscpy(cs40l26->fw.coeff_files[0], wt_bin_file,
-				CS40L26_WT_FILE_CONCAT_NAME_LEN);
-		strscpy(cs40l26->fw.coeff_files[2], svc_bin_file,
-				CS40L26_SVC_TUNING_FILE_NAME_LEN);
+	return 0;
+}
+EXPORT_SYMBOL(cs40l26_svc_le_estimate);
+
+static int cs40l26_tuning_select_from_svc_le(struct cs40l26_private *cs40l26,
+		unsigned int le, u32 *tuning_num)
+{
+	int ret = 0;
+	int i;
+
+	if (le) {
+		for (i = 0; i < cs40l26->num_svc_le_vals; i++) {
+			if (le >= cs40l26->svc_le_vals[i]->min &&
+					le <= cs40l26->svc_le_vals[i]->max) {
+				*tuning_num = cs40l26->svc_le_vals[i]->n;
+
+				cs40l26_gain_adjust(cs40l26,
+					cs40l26->svc_le_vals[i]->gain_adjust);
+				break;
+			}
+		}
 	}
 
-pm_err:
-	pm_runtime_mark_last_busy(cs40l26->dev);
-	pm_runtime_put_autosuspend(cs40l26->dev);
+	if (!le || i == cs40l26->num_svc_le_vals)
+		dev_warn(cs40l26->dev, "Using default tunings\n");
 
 	return ret;
 }
 
-static void cs40l26_coeff_load(struct cs40l26_private *cs40l26)
+static char **cs40l26_get_tuning_names(struct cs40l26_private *cs40l26, int n,
+		u32 tuning)
+{
+	char svc_tuning[CS40L26_TUNING_FILE_NAME_MAX_LEN];
+	char wt_tuning[CS40L26_TUNING_FILE_NAME_MAX_LEN];
+	char **coeff_files, tuning_str[2];
+	int i;
+
+	coeff_files = kcalloc(n, sizeof(char *), GFP_KERNEL);
+	if (!coeff_files)
+		return ERR_PTR(-ENOMEM);
+
+	for (i = 0; i < n; i++) {
+		coeff_files[i] =
+			kzalloc(CS40L26_TUNING_FILE_NAME_MAX_LEN, GFP_KERNEL);
+		if (!coeff_files[i])
+			goto err_free;
+	}
+
+	strscpy(svc_tuning, CS40L26_SVC_TUNING_FILE_PREFIX,
+			CS40L26_TUNING_FILE_NAME_MAX_LEN);
+
+	if (tuning) { /* Concatenate tuning number if required */
+		strscpy(wt_tuning, CS40L26_WT_FILE_PREFIX,
+			CS40L26_TUNING_FILE_NAME_MAX_LEN);
+
+		snprintf(tuning_str, 2, "%d", tuning);
+
+		strncat(wt_tuning, tuning_str, 2);
+		strncat(svc_tuning, tuning_str, 2);
+
+		strncat(wt_tuning, CS40L26_TUNING_FILE_SUFFIX,
+				CS40L26_TUNING_FILE_NAME_MAX_LEN);
+	} else {
+		strscpy(wt_tuning, CS40L26_WT_FILE_NAME,
+				CS40L26_TUNING_FILE_NAME_MAX_LEN);
+	}
+
+	strncat(svc_tuning, CS40L26_TUNING_FILE_SUFFIX,
+			CS40L26_TUNING_FILE_NAME_MAX_LEN);
+
+	strscpy(coeff_files[0], wt_tuning, CS40L26_TUNING_FILE_NAME_MAX_LEN);
+	strscpy(coeff_files[1], svc_tuning, CS40L26_TUNING_FILE_NAME_MAX_LEN);
+
+	if (cs40l26->fw_id == CS40L26_FW_ID) {
+		strscpy(coeff_files[2], CS40L26_A2H_TUNING_FILE_NAME,
+			CS40L26_TUNING_FILE_NAME_MAX_LEN);
+		strscpy(coeff_files[3], CS40L26_DVL_FILE_NAME,
+			CS40L26_TUNING_FILE_NAME_MAX_LEN);
+	} else {
+		strscpy(coeff_files[2], CS40L26_CALIB_BIN_FILE_NAME,
+			CS40L26_TUNING_FILE_NAME_MAX_LEN);
+	}
+
+	return coeff_files;
+
+err_free:
+	kfree(coeff_files);
+	return ERR_PTR(-ENOMEM);
+}
+
+static int cs40l26_coeff_load(struct cs40l26_private *cs40l26, u32 tuning)
 {
 	struct device *dev = cs40l26->dev;
 	const struct firmware *coeff;
-	int i, ret;
+	int i, ret, num_files;
+	char **coeff_files;
 
-	for (i = 0; i < cs40l26->fw.num_coeff_files; i++) {
-		ret = request_firmware(&coeff, cs40l26->fw.coeff_files[i], dev);
+	num_files = (cs40l26->fw_id == CS40L26_FW_ID) ?
+		CS40L26_TUNING_FILES_RUNTIME : CS40L26_TUNING_FILES_CAL;
+
+	coeff_files = cs40l26_get_tuning_names(cs40l26, num_files, tuning);
+	if (IS_ERR(coeff_files))
+		return PTR_ERR(coeff_files);
+
+	for (i = 0; i < num_files; i++) {
+		ret = request_firmware(&coeff, coeff_files[i], dev);
 		if (ret) {
-			dev_warn(dev, "Continuing...");
+			dev_warn(dev, "Continuing...\n");
 			continue;
 		}
 
 		ret = cl_dsp_coeff_file_parse(cs40l26->dsp, coeff);
 		if (ret)
-			dev_warn(dev, "Failed to load, %s, %d. Continuing...",
-					cs40l26->fw.coeff_files[i], ret);
+			dev_warn(dev, "Failed to load %s, %d. Continuing...\n",
+					coeff_files[i], ret);
 		else
 			dev_info(dev, "%s Loaded Successfully\n",
-					cs40l26->fw.coeff_files[i]);
+					coeff_files[i]);
 
 		release_firmware(coeff);
 	}
+
+	kfree(coeff_files);
+
+	return 0;
 }
 
 static int cs40l26_change_fw_control_defaults(struct cs40l26_private *cs40l26)
@@ -4096,126 +4248,223 @@ static int cs40l26_change_fw_control_defaults(struct cs40l26_private *cs40l26)
 			cs40l26->pdata.pm_active_timeout_ms);
 }
 
-static int cs40l26_firmware_load(struct cs40l26_private *cs40l26, u32 id)
+static int cs40l26_get_fw_params(struct cs40l26_private *cs40l26)
 {
-	struct device *dev = cs40l26->dev;
-	const struct firmware *fw;
-	int ret;
+	u32 id, min_rev, rev, branch;
+	int ret, maj, min, patch;
 
-	if (cs40l26->fw.id == CS40L26_FW_ID)
-		ret = request_firmware(&fw, CS40L26_FW_FILE_NAME, dev);
-	else
-		ret = request_firmware(&fw, CS40L26_FW_CALIB_NAME, dev);
-
+	ret = cl_dsp_fw_rev_get(cs40l26->dsp, &rev);
 	if (ret)
 		return ret;
 
-	ret = cl_dsp_firmware_parse(cs40l26->dsp, fw, true);
-	release_firmware(fw);
+	branch = CL_DSP_GET_MAJOR(rev);
+	maj = (int) branch;
+	min = (int) CL_DSP_GET_MINOR(rev);
+	patch = (int) CL_DSP_GET_PATCH(rev);
+
+	ret = cl_dsp_fw_id_get(cs40l26->dsp, &id);
+	if (ret)
+		return ret;
+
+	switch (id) {
+	case CS40L26_FW_ID:
+		if (branch == CS40L26_FW_BRANCH) {
+			min_rev = CS40L26_FW_MIN_REV;
+			cs40l26->vibe_state_reporting = true;
+		} else if (branch == CS40L26_FW_MAINT_BRANCH) {
+			min_rev = CS40L26_FW_MAINT_MIN_REV;
+			cs40l26->vibe_state_reporting = false;
+		} else {
+			ret = -EINVAL;
+		}
+		break;
+	case CS40L26_FW_CALIB_ID:
+		if (branch == CS40L26_FW_CALIB_BRANCH) {
+			min_rev = CS40L26_FW_CALIB_MIN_REV;
+			cs40l26->vibe_state_reporting = true;
+		} else if (branch == CS40L26_FW_MAINT_CALIB_BRANCH) {
+			min_rev = CS40L26_FW_MAINT_CALIB_MIN_REV;
+			cs40l26->vibe_state_reporting = false;
+		} else {
+			ret = -EINVAL;
+		}
+		break;
+	default:
+		dev_err(cs40l26->dev, "Invalid FW ID: 0x%06X\n", id);
+		return -EINVAL;
+	}
 
 	if (ret) {
-		dev_err(dev, "cl_dsp_firmware_parse failed, %d", ret);
+		dev_err(cs40l26->dev, "Rev. Branch 0x%02X invalid\n", maj);
 		return ret;
 	}
 
-	return cs40l26_change_fw_control_defaults(cs40l26);
+	if (rev < min_rev) {
+		dev_err(cs40l26->dev, "Invalid firmware revision: %d.%d.%d\n",
+				maj, min, patch);
+		return -EINVAL;
+	}
+
+	cs40l26->fw_id = id;
+
+	dev_info(cs40l26->dev, "Firmware revision %d.%d.%d\n", maj, min, patch);
+
+	return 0;
 }
 
-static int cs40l26_fw_upload(struct cs40l26_private *cs40l26, u32 id)
+static int cs40l26_cl_dsp_reinit(struct cs40l26_private *cs40l26)
 {
 	int ret;
 
-	ret = cs40l26_cl_dsp_init(cs40l26, id);
+	if (cs40l26->dsp) {
+		ret = cl_dsp_destroy(cs40l26->dsp);
+		if (ret) {
+			dev_err(cs40l26->dev, "Failed to destroy DSP struct\n");
+			return ret;
+		}
+
+		cs40l26->dsp = NULL;
+	}
+
+	cs40l26->dsp = cl_dsp_create(cs40l26->dev, cs40l26->regmap);
+	if (IS_ERR(cs40l26->dsp))
+		return PTR_ERR(cs40l26->dsp);
+
+	return cl_dsp_wavetable_create(cs40l26->dsp, CS40L26_VIBEGEN_ALGO_ID,
+		CS40L26_WT_NAME_XM, CS40L26_WT_NAME_YM, CS40L26_WT_FILE_NAME);
+}
+
+static int cs40l26_fw_upload(struct cs40l26_private *cs40l26)
+{
+	bool svc_le_required = cs40l26->num_svc_le_vals && !cs40l26->calib_fw;
+	struct device *dev = cs40l26->dev;
+	u32 rev, branch, tuning_num = 0;
+	const struct firmware *fw;
+	int ret;
+	unsigned int le = 0;
+
+	cs40l26->fw_loaded = false;
+
+	ret = cs40l26_cl_dsp_reinit(cs40l26);
 	if (ret)
 		return ret;
+
+	if (cs40l26->calib_fw)
+		ret = request_firmware(&fw, CS40L26_FW_CALIB_NAME, dev);
+	else
+		ret = request_firmware(&fw, CS40L26_FW_FILE_NAME, dev);
+
+	if (ret) {
+		release_firmware(fw);
+		return ret;
+	}
 
 	ret = cs40l26_dsp_pre_config(cs40l26);
 	if (ret)
 		return ret;
 
-	ret = cs40l26_firmware_load(cs40l26, id);
+	ret = cl_dsp_firmware_parse(cs40l26->dsp, fw, true);
+	release_firmware(fw);
 	if (ret)
 		return ret;
 
-	if (cs40l26->num_svc_le_vals && id != CS40L26_FW_CALIB_ID) {
-		ret = cs40l26_dsp_config(cs40l26);
+	ret = cs40l26_change_fw_control_defaults(cs40l26);
+	if (ret)
+		return ret;
+
+	ret = cs40l26_get_fw_params(cs40l26);
+	if (ret)
+		return ret;
+
+	if (svc_le_required) {
+		ret = cl_dsp_fw_rev_get(cs40l26->dsp, &rev);
 		if (ret)
 			return ret;
 
-		ret = cs40l26_tuning_select_from_svc_le(cs40l26);
-		if (ret)
-			return ret;
+		branch = CL_DSP_GET_MAJOR(rev);
 
-		cs40l26_pm_runtime_teardown(cs40l26);
+		switch (branch) {
+		case CS40L26_FW_MAINT_BRANCH:
+			ret = cs40l26_dsp_config(cs40l26);
+			if (ret)
+				return ret;
 
-		ret = cs40l26_dsp_pre_config(cs40l26);
+			ret = cs40l26_pm_enter(dev);
+			if (ret)
+				return ret;
+
+			ret = cs40l26_svc_le_estimate(cs40l26, &le);
+			if (ret)
+				dev_warn(dev, "svc_le est failed, %d", ret);
+
+			cs40l26_pm_exit(dev);
+
+			cs40l26_pm_runtime_teardown(cs40l26);
+
+			ret = cs40l26_dsp_pre_config(cs40l26);
+			if (ret)
+				return ret;
+
+			break;
+
+		case CS40L26_FW_BRANCH:
+			le = cs40l26->svc_le_est_stored;
+			break;
+
+		default:
+			dev_err(dev, "Invalid firmware branch, %d", branch);
+			return -EINVAL;
+		}
+
+		ret = cs40l26_tuning_select_from_svc_le(cs40l26,
+							le, &tuning_num);
 		if (ret)
 			return ret;
 	}
 
-	cs40l26_coeff_load(cs40l26);
+	ret = cs40l26_coeff_load(cs40l26, tuning_num);
+	if (ret)
+		return ret;
 
 	return cs40l26_dsp_config(cs40l26);
 }
 
-int cs40l26_fw_swap(struct cs40l26_private *cs40l26, u32 id)
+int cs40l26_fw_swap(struct cs40l26_private *cs40l26, const u32 id)
 {
 	struct device *dev = cs40l26->dev;
-	bool register_irq = false;
-	u32 pseq_rom_end_of_script_offset_words;
-	int ret;
+	bool re_enable = false;
+	int ret = 0;
 
-	if (cs40l26->fw_loaded) {
-		ret = pm_runtime_get_sync(dev);
-		if (ret < 0) {
-			cs40l26_resume_error_handle(dev);
-			return ret;
-		}
-
-		ret = cs40l26_pm_stdby_timeout_ms_set(cs40l26,
-				CS40L26_PM_TIMEOUT_MS_MAX);
-		if (ret) {
-			dev_err(cs40l26->dev, "Can't set pm_timeout %d\n", ret);
-			return ret;
-		}
-		pm_runtime_mark_last_busy(dev);
-		pm_runtime_put_autosuspend(dev);
-	}
-
-	if (cs40l26->fw_mode == CS40L26_FW_MODE_NONE) {
-		cs40l26->fw_mode = CS40L26_FW_MODE_RAM;
-		register_irq = true;
-	} else {
-		disable_irq(cs40l26->irq);
-		cs40l26_pm_runtime_teardown(cs40l26);
-	}
-
-	cs40l26->fw_loaded = false;
-
-	/* reset pseq END_OF_SCRIPT to location from ROM */
-	if (cs40l26->revid == CS40L26_REVID_A1) {
-		pseq_rom_end_of_script_offset_words =
-					CS40L26_PSEQ_ROM_OFFSET_WORDS_A1;
-	} else {
+	if (cs40l26->revid != CS40L26_REVID_A1 &&
+			cs40l26->revid != CS40L26_REVID_B0) {
 		dev_err(dev, "pseq unrecognized revid: %d\n", cs40l26->revid);
 		return -EINVAL;
 	}
 
-	ret = regmap_write(cs40l26->regmap,
-				cs40l26->pseq_base +
-				pseq_rom_end_of_script_offset_words *
-				CL_DSP_BYTES_PER_WORD,
-				CS40L26_PSEQ_OP_END << CS40L26_PSEQ_OP_SHIFT);
+	if (cs40l26->fw_loaded) {
+		disable_irq(cs40l26->irq);
+		cs40l26_pm_runtime_teardown(cs40l26);
+		re_enable = true;
+	}
+
+	/* reset pseq END_OF_SCRIPT to location from ROM */
+	ret = cs40l26_dsp_write(cs40l26, CS40L26_PSEQ_ROM_END_OF_SCRIPT,
+			CS40L26_PSEQ_OP_END << CS40L26_PSEQ_OP_SHIFT);
 	if (ret) {
 		dev_err(dev, "Failed to reset pseq END_OF_SCRIPT %d\n", ret);
 		return ret;
 	}
 
-	ret = cs40l26_fw_upload(cs40l26, id);
+	if (id == CS40L26_FW_CALIB_ID)
+		cs40l26->calib_fw = true;
+	else
+		cs40l26->calib_fw = false;
+
+	ret = cs40l26_fw_upload(cs40l26);
 	if (ret)
 		return ret;
 
-	if (register_irq) {
+	if (cs40l26->fw_defer && cs40l26->fw_loaded) {
 		ret = devm_request_threaded_irq(dev, cs40l26->irq, NULL,
 				cs40l26_irq, IRQF_ONESHOT | IRQF_SHARED |
 				IRQF_TRIGGER_LOW, "cs40l26", cs40l26);
@@ -4224,24 +4473,16 @@ int cs40l26_fw_swap(struct cs40l26_private *cs40l26, u32 id)
 					ret);
 			return ret;
 		}
-	} else {
-		enable_irq(cs40l26->irq);
+
+		cs40l26->fw_defer = false;
 	}
 
-	return 0;
-}
-EXPORT_SYMBOL(cs40l26_fw_swap);
-
-static int cs40l26_update_reg_defaults(struct cs40l26_private *cs40l26)
-{
-	int ret;
-
-	ret = regmap_update_bits(cs40l26->regmap, CS40L26_TST_DAC_MSM_CONFIG,
-			CS40L26_SPK_DEFAULT_HIZ_MASK, 1 <<
-			CS40L26_SPK_DEFAULT_HIZ_SHIFT);
+	if (re_enable)
+		enable_irq(cs40l26->irq);
 
 	return ret;
 }
+EXPORT_SYMBOL(cs40l26_fw_swap);
 
 static int cs40l26_handle_svc_le_nodes(struct cs40l26_private *cs40l26)
 {
@@ -4355,18 +4596,11 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 	else
 		cs40l26->pdata.device_name = CS40L26_INPUT_DEV_NAME;
 
-	if (of_property_read_bool(np, "cirrus,basic-config"))
-		cs40l26->fw_mode = CS40L26_FW_MODE_ROM;
-	else
-		cs40l26->fw_mode = CS40L26_FW_MODE_RAM;
-
 	if (of_property_read_bool(np, "cirrus,fw-defer"))
-		cs40l26->fw_mode = CS40L26_FW_MODE_NONE;
+		cs40l26->fw_defer = true;
 
-	if (of_property_read_bool(np, "cirrus,vibe-state"))
-		cs40l26->pdata.vibe_state_reporting = true;
-	else
-		cs40l26->pdata.vibe_state_reporting = false;
+	if (of_property_read_bool(np, "cirrus,calib-fw"))
+		cs40l26->calib_fw = true;
 
 	if (of_property_read_bool(np, "cirrus,bst-expl-mode-disable"))
 		cs40l26->pdata.expl_mode_enabled = false;
@@ -4377,7 +4611,7 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 			of_property_read_bool(np, "cirrus,vbbr-enable");
 
 	if (!of_property_read_u32(np, "cirrus,vbbr-thld-mv", &val))
-		cs40l26->pdata.vbbr_thld = val;
+		cs40l26->pdata.vbbr_thld_mv = val;
 
 	if (!of_property_read_u32(np, "cirrus,vbbr-max-att-db", &val))
 		cs40l26->pdata.vbbr_max_att = val;
@@ -4404,7 +4638,7 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 			of_property_read_bool(np, "cirrus,vpbr-enable");
 
 	if (!of_property_read_u32(np, "cirrus,vpbr-thld-mv", &val))
-		cs40l26->pdata.vpbr_thld = val;
+		cs40l26->pdata.vpbr_thld_mv = val;
 
 	if (!of_property_read_u32(np, "cirrus,vpbr-max-att-db", &val))
 		cs40l26->pdata.vpbr_max_att = val;
@@ -4468,7 +4702,7 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 	}
 
 	if (!of_property_read_u32(np, "cirrus,boost-ctl-microvolt", &val))
-		cs40l26->pdata.boost_ctl = val | CS40L26_PDATA_PRESENT;
+		cs40l26->pdata.boost_ctl = val;
 	else
 		cs40l26->pdata.boost_ctl = CS40L26_BST_CTL_DEFAULT;
 
@@ -4480,6 +4714,47 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 
 	if (!of_property_read_u32(np, "cirrus,q-default", &val))
 		cs40l26->pdata.q_default = val;
+
+	if (of_property_read_bool(np, "cirrus,dbc-enable"))
+		cs40l26->pdata.dbc_enable_default = true;
+	else
+		cs40l26->pdata.dbc_enable_default = false;
+
+	if (!of_property_read_u32(np, "cirrus,dbc-env-rel-coef", &val))
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_ENV_REL_COEF] = val;
+	else
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_ENV_REL_COEF] =
+				CS40L26_DBC_USE_DEFAULT;
+
+	if (!of_property_read_u32(np, "cirrus,dbc-fall-headroom", &val))
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_FALL_HEADROOM] = val;
+	else
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_FALL_HEADROOM] =
+				CS40L26_DBC_USE_DEFAULT;
+
+	if (!of_property_read_u32(np, "cirrus,dbc-rise-headroom", &val))
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_RISE_HEADROOM] = val;
+	else
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_RISE_HEADROOM] =
+				CS40L26_DBC_USE_DEFAULT;
+
+	if (!of_property_read_u32(np, "cirrus,dbc-tx-lvl-hold-off-ms", &val))
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_TX_LVL_HOLD_OFF_MS] =
+				val;
+	else
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_TX_LVL_HOLD_OFF_MS] =
+				CS40L26_DBC_USE_DEFAULT;
+
+	if (!of_property_read_u32(np, "cirrus,dbc-tx-lvl-thresh-fs", &val))
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_TX_LVL_THRESH_FS] = val;
+	else
+		cs40l26->pdata.dbc_defaults[CS40L26_DBC_TX_LVL_THRESH_FS] =
+				CS40L26_DBC_USE_DEFAULT;
+
+	if (of_property_read_bool(np, "cirrus,pwle-zero-cross-en"))
+		cs40l26->pdata.pwle_zero_cross = true;
+	else
+		cs40l26->pdata.pwle_zero_cross = false;
 
 	return 0;
 }
@@ -4548,21 +4823,47 @@ int cs40l26_probe(struct cs40l26_private *cs40l26,
 	usleep_range(CS40L26_CONTROL_PORT_READY_DELAY,
 			CS40L26_CONTROL_PORT_READY_DELAY + 100);
 
+	/*
+	 * The DSP may lock up if a haptic effect is triggered via
+	 * GPI event or control port and the PLL is set to closed-loop.
+	 *
+	 * Set PLL to open-loop and remove any default GPI mappings
+	 * to prevent this while the driver is loading and configuring RAM
+	 * firmware.
+	 */
+
+	ret = cs40l26_set_pll_loop(cs40l26, CS40L26_PLL_REFCLK_SET_OPEN_LOOP);
+	if (ret)
+		goto err;
+
+	ret = cs40l26_erase_gpi_mapping(cs40l26, CS40L26_GPIO_MAP_A_PRESS);
+	if (ret)
+		goto err;
+
+	ret = cs40l26_erase_gpi_mapping(cs40l26, CS40L26_GPIO_MAP_A_RELEASE);
+	if (ret)
+		goto err;
+
 	ret = cs40l26_part_num_resolve(cs40l26);
 	if (ret)
 		goto err;
 
-	ret = cs40l26_update_reg_defaults(cs40l26);
+	/* Set LRA to high-z to avoid fault conditions */
+	ret = regmap_update_bits(cs40l26->regmap, CS40L26_TST_DAC_MSM_CONFIG,
+			CS40L26_SPK_DEFAULT_HIZ_MASK, 1 <<
+			CS40L26_SPK_DEFAULT_HIZ_SHIFT);
 	if (ret) {
-		dev_err(dev, "Failed to update reg defaults\n");
+		dev_err(dev, "Failed to set LRA to HI-Z\n");
 		goto err;
 	}
 
 	cs40l26->pm_ready = false;
-	cs40l26->fw_loaded = false;
 
-	if (cs40l26->fw_mode != CS40L26_FW_MODE_NONE) {
-		ret = cs40l26_fw_upload(cs40l26, CS40L26_FW_ID);
+	init_completion(&cs40l26->i2s_cont);
+	init_completion(&cs40l26->erase_cont);
+
+	if (!cs40l26->fw_defer) {
+		ret = cs40l26_fw_upload(cs40l26);
 		if (ret)
 			goto err;
 
@@ -4573,7 +4874,6 @@ int cs40l26_probe(struct cs40l26_private *cs40l26,
 			dev_err(dev, "Failed to request threaded IRQ\n");
 			goto err;
 		}
-
 	}
 
 	ret = cs40l26_input_init(cs40l26);
@@ -4647,6 +4947,27 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 }
 EXPORT_SYMBOL(cs40l26_remove);
 
+int cs40l26_pm_enter(struct device *dev)
+{
+	int ret;
+
+	ret = pm_runtime_get_sync(dev);
+	if (ret < 0) {
+		cs40l26_resume_error_handle(dev, ret);
+		return ret;
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL(cs40l26_pm_enter);
+
+void cs40l26_pm_exit(struct device *dev)
+{
+	pm_runtime_mark_last_busy(dev);
+	pm_runtime_put_autosuspend(dev);
+}
+EXPORT_SYMBOL(cs40l26_pm_exit);
+
 int cs40l26_suspend(struct device *dev)
 {
 	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
@@ -4688,14 +5009,13 @@ int cs40l26_sys_suspend_noirq(struct device *dev)
 }
 EXPORT_SYMBOL(cs40l26_sys_suspend_noirq);
 
-void cs40l26_resume_error_handle(struct device *dev)
+void cs40l26_resume_error_handle(struct device *dev, int ret)
 {
-	dev_err(dev, "PM Runtime Resume failed\n");
+	dev_err(dev, "PM Runtime Resume failed: %d\n", ret);
 
 	pm_runtime_set_active(dev);
 
-	pm_runtime_mark_last_busy(dev);
-	pm_runtime_put_autosuspend(dev);
+	cs40l26_pm_exit(dev);
 }
 EXPORT_SYMBOL(cs40l26_resume_error_handle);
 
@@ -4744,3 +5064,4 @@ EXPORT_SYMBOL(cs40l26_sys_resume_noirq);
 MODULE_DESCRIPTION("CS40L26 Boosted Mono Class D Amplifier for Haptics");
 MODULE_AUTHOR("Fred Treven, Cirrus Logic Inc. <fred.treven@cirrus.com>");
 MODULE_LICENSE("GPL");
+MODULE_VERSION("5.6.3");
