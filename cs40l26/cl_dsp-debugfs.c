@@ -6,7 +6,7 @@
 //
 // Author: Fred Treven <fred.treven@cirrus.com>
 
-#include <linux/firmware/cirrus/cl_dsp.h>
+#include "cl_dsp.h"
 
 #ifdef CONFIG_DEBUG_FS
 
