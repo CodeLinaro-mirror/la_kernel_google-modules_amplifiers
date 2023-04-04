@@ -1480,6 +1480,8 @@ struct cs40l26_platform_data {
 	u32 boost_ctl;
 	bool expl_mode_enabled;
 	bool dbc_enable_default;
+	bool a2h_tuning_disable;
+	bool dvl_tuning_disable;
 	u32 dbc_defaults[CS40L26_DBC_NUM_CONTROLS];
 	bool pwle_zero_cross;
 	u32 press_idx;

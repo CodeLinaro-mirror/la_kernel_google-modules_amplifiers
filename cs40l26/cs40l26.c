@@ -4193,12 +4193,12 @@ static char **cs40l26_get_tuning_names(struct cs40l26_private *cs40l26,
 			CS40L26_TUNING_FILE_NAME_MAX_LEN);
 	}
 
-	if (cl_dsp_algo_is_present(cs40l26->dsp, CS40L26_DVL_ALGO_ID))
+	if (!cs40l26->pdata.dvl_tuning_disable && cl_dsp_algo_is_present(cs40l26->dsp, CS40L26_DVL_ALGO_ID))
 		strscpy(coeff_files[file_count++],
 			CS40L26_DVL_FILE_NAME,
 			CS40L26_TUNING_FILE_NAME_MAX_LEN);
 
-	if (cs40l26->fw_id == CS40L26_FW_ID) {
+	if (!cs40l26->pdata.a2h_tuning_disable && cs40l26->fw_id == CS40L26_FW_ID) {
 		if (cl_dsp_algo_is_present(cs40l26->dsp, CS40L26_A2H_ALGO_ID))
 			strscpy(coeff_files[file_count++],
 				CS40L26_A2H_TUNING_FILE_NAME,
@@ -4663,6 +4663,12 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 
 	cs40l26->pdata.vbbr_en =
 			of_property_read_bool(np, "cirrus,vbbr-enable");
+
+	cs40l26->pdata.a2h_tuning_disable =
+			of_property_read_bool(np, "cirrus,disable-a2h");
+
+	cs40l26->pdata.dvl_tuning_disable =
+			of_property_read_bool(np, "cirrus,disable-dvl");
 
 	if (!of_property_read_u32(np, "cirrus,vbbr-thld-mv", &val))
 		cs40l26->pdata.vbbr_thld_mv = val;
