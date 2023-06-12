@@ -4356,9 +4356,9 @@ static int cs40l26_handle_svc_le_nodes(struct cs40l26_private *cs40l26)
 	int i, ret = 0, init_count, node_count = 0;
 	struct device *dev = cs40l26->dev;
 	unsigned int min, max, index;
-	const char *gain_adjust_str;
 	struct fwnode_handle *child;
 	const char *node_name;
+	u32 gain_adjust_raw;
 	s32 gain_adjust;
 
 	init_count = device_get_child_node_count(dev);
@@ -4392,13 +4392,15 @@ static int cs40l26_handle_svc_le_nodes(struct cs40l26_private *cs40l26)
 			continue;
 		}
 
-		if (fwnode_property_read_string(child, "cirrus,gain-adjust", &gain_adjust_str)) {
+		if (fwnode_property_read_u32(child, "cirrus,gain-adjust", &gain_adjust_raw)) {
 			gain_adjust = 0;
 		} else {
-			ret = kstrtos32(gain_adjust_str, 10, &gain_adjust);
-			if (ret) {
-				dev_warn(dev, "Failed to get gain adjust\n");
+			if (gain_adjust_raw > 100) {
 				gain_adjust = 0;
+				dev_warn(dev, "Gain adjust %u invalid, not applied\n",
+						gain_adjust_raw);
+			} else {
+				gain_adjust = (s32) gain_adjust_raw;
 			}
 		}
 
@@ -4516,7 +4518,7 @@ static void cs40l26_parse_brwnout_properties(struct cs40l26_private *cs40l26)
 		ret = device_property_read_u32(dev, "cirrus,vbbr-atk-rate",
 						&cs40l26->vbbr.atk_rate);
 		if (ret || !cs40l26_brwnout_is_valid(CS40L26_VXBR_ATK_RATE,
-							cs40l26->vbbr.atk_rate))
+				cs40l26->vbbr.atk_rate))
 			cs40l26->vbbr.atk_rate = CS40L26_VXBR_ATK_RATE_DEFAULT;
 
 		ret = device_property_read_u32(dev, "cirrus,vbbr-wait", &cs40l26->vbbr.wait);
@@ -4550,7 +4552,6 @@ static void cs40l26_parse_brwnout_properties(struct cs40l26_private *cs40l26)
 				cs40l26->vpbr.atk_step))
 			cs40l26->vpbr.atk_step = CS40L26_VXBR_ATK_STEP_DEFAULT;
 
-
 		ret = device_property_read_u32(dev, "cirrus,vpbr-atk-rate",
 						&cs40l26->vpbr.atk_rate);
 		if (ret || !cs40l26_brwnout_is_valid(CS40L26_VXBR_ATK_RATE,
@@ -4566,8 +4567,8 @@ static void cs40l26_parse_brwnout_properties(struct cs40l26_private *cs40l26)
 		if (ret || !cs40l26_brwnout_is_valid(CS40L26_VXBR_REL_RATE,
 				cs40l26->vpbr.rel_rate))
 			cs40l26->vpbr.rel_rate = CS40L26_VXBR_REL_RATE_DEFAULT;
-
 	}
+
 }
 
 static int cs40l26_parse_properties(struct cs40l26_private *cs40l26)
