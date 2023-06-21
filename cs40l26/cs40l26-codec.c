@@ -15,6 +15,8 @@ static const struct cs40l26_pll_sysclk_config cs40l26_pll_sysclk[] = {
 	{CS40L26_PLL_CLK_FRQ_12288000, CS40L26_PLL_CLK_CFG_12288000},
 };
 
+extern bool cs40l26_loaded;
+
 static int cs40l26_get_clk_config(u32 freq, u8 *clk_cfg)
 {
 	int i;
@@ -972,6 +974,12 @@ static int cs40l26_codec_driver_probe(struct platform_device *pdev)
 	struct cs40l26_private *cs40l26 = dev_get_drvdata(pdev->dev.parent);
 	struct cs40l26_codec *codec;
 	int ret;
+
+	if (!cs40l26_loaded) {
+		/* cs40l26 did not load successfully */
+		dev_err(&pdev->dev, "Skipping cs40l26-codec probe\n");
+		return -EIO;
+	}
 
 	codec = devm_kzalloc(&pdev->dev, sizeof(struct cs40l26_codec),
 			GFP_KERNEL);
