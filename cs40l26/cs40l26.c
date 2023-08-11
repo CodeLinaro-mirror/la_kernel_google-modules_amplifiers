@@ -4822,6 +4822,8 @@ static int cs40l26_handle_platform_data(struct cs40l26_private *cs40l26)
 	return cs40l26_no_wait_ram_indices_get(cs40l26, np);
 }
 
+bool cs40l26_loaded = false;
+EXPORT_SYMBOL(cs40l26_loaded);
 int cs40l26_probe(struct cs40l26_private *cs40l26,
 		struct cs40l26_platform_data *pdata)
 {
@@ -4955,6 +4957,7 @@ int cs40l26_probe(struct cs40l26_private *cs40l26,
 		goto err;
 	}
 
+	cs40l26_loaded = true;
 	return 0;
 err:
 	cs40l26_remove(cs40l26);
@@ -4969,6 +4972,8 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 			cs40l26_supplies[CS40L26_VP_SUPPLY].consumer;
 	struct regulator *va_consumer =
 			cs40l26_supplies[CS40L26_VA_SUPPLY].consumer;
+
+	cs40l26_loaded = false;
 
 	disable_irq(cs40l26->irq);
 	mutex_destroy(&cs40l26->lock);
