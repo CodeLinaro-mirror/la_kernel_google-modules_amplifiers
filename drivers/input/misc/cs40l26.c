@@ -2994,24 +2994,9 @@ static int cs40l26_input_init(struct cs40l26_private *cs40l26)
 	}
 
 #if !IS_ENABLED(CONFIG_INPUT_CS40L26_ATTR_UNDER_BUS)
-	error = sysfs_create_group(&cs40l26->input->dev.kobj,
-			&cs40l26_dev_attr_group);
+	error = sysfs_create_groups(&cs40l26->input->dev.kobj, cs40l26_attr_groups);
 	if (error) {
 		dev_err(dev, "Failed to create sysfs group: %d\n", error);
-		return error;
-	}
-
-	error = sysfs_create_group(&cs40l26->input->dev.kobj,
-			&cs40l26_dev_attr_cal_group);
-	if (error) {
-		dev_err(dev, "Failed to create cal sysfs group: %d\n", error);
-		return error;
-	}
-
-	error = sysfs_create_group(&cs40l26->input->dev.kobj,
-			&cs40l26_dev_attr_dbc_group);
-	if (error) {
-		dev_err(dev, "Failed to create DBC sysfs group\n");
 		return error;
 	}
 #else
@@ -3024,7 +3009,7 @@ static int cs40l26_input_init(struct cs40l26_private *cs40l26)
 
 	cs40l26->vibe_init_success = true;
 
-	return error;
+	return 0;
 }
 
 static int cs40l26_part_num_resolve(struct cs40l26_private *cs40l26)
@@ -4919,9 +4904,7 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 
 	if (cs40l26->vibe_init_success) {
 #if !IS_ENABLED(CONFIG_INPUT_CS40L26_ATTR_UNDER_BUS)
-		sysfs_remove_group(&cs40l26->input->dev.kobj, &cs40l26_dev_attr_group);
-		sysfs_remove_group(&cs40l26->input->dev.kobj, &cs40l26_dev_attr_cal_group);
-		sysfs_remove_group(&cs40l26->input->dev.kobj, &cs40l26_dev_attr_dbc_group);
+		sysfs_remove_groups(&cs40l26->input->dev.kobj, cs40l26_attr_groups);
 #else
 		sysfs_remove_groups(&cs40l26->dev->kobj,
 				cs40l26_dev_attr_groups);
