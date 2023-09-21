@@ -19,18 +19,23 @@ static const struct i2c_device_id cs40l26_id_i2c[] = {
 	{"cs40l27b", 3},
 	{}
 };
-
 MODULE_DEVICE_TABLE(i2c, cs40l26_id_i2c);
 
-static int cs40l26_i2c_probe(struct i2c_client *client,
-		const struct i2c_device_id *id)
-{
-	int ret;
-	struct cs40l26_private *cs40l26;
-	struct device *dev = &client->dev;
-	struct cs40l26_platform_data *pdata = dev_get_platdata(dev);
+static const struct of_device_id cs40l26_of_match[CS40L26_NUM_DEVS + 1] = {
+	{ .compatible = "cirrus,cs40l26a" },
+	{ .compatible = "cirrus,cs40l26b" },
+	{ .compatible = "cirrus,cs40l27a" },
+	{ .compatible = "cirrus,cs40l27b" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, cs40l26_of_match);
 
-	cs40l26 = devm_kzalloc(dev, sizeof(struct cs40l26_private), GFP_KERNEL);
+static int cs40l26_i2c_probe(struct i2c_client *client, const struct i2c_device_id *id)
+{
+	struct cs40l26_private *cs40l26;
+	int error;
+
+	cs40l26 = devm_kzalloc(&client->dev, sizeof(struct cs40l26_private), GFP_KERNEL);
 	if (!cs40l26)
 		return -ENOMEM;
 
@@ -38,15 +43,15 @@ static int cs40l26_i2c_probe(struct i2c_client *client,
 
 	cs40l26->regmap = devm_regmap_init_i2c(client, &cs40l26_regmap);
 	if (IS_ERR(cs40l26->regmap)) {
-		ret = PTR_ERR(cs40l26->regmap);
-		dev_err(dev, "Failed to allocate register map: %d\n", ret);
-		return ret;
+		error = PTR_ERR(cs40l26->regmap);
+		dev_err(&client->dev, "Failed to allocate register map: %d\n", error);
+		return error;
 	}
 
-	cs40l26->dev = dev;
+	cs40l26->dev = &client->dev;
 	cs40l26->irq = client->irq;
 
-	return cs40l26_probe(cs40l26, pdata);
+	return cs40l26_probe(cs40l26);
 }
 
 static int cs40l26_i2c_remove(struct i2c_client *client)
