@@ -220,14 +220,18 @@ static int cl_dsp_host_buffer_data_read(struct cl_dsp_debugfs *db,
 	u32 start_reg, offset = db->dl.buf_data_size;
 	struct regmap *regmap = db->core->regmap;
 	struct device *dev = db->core->dev;
+	u32* old_buff_data = NULL;
 	int ret;
 
 	start_reg = host_buffer_data_reg(&db->dl, (unsigned long)read_index);
 
 	db->dl.buf_data_size += num_words;
+	old_buff_data = db->dl.buf_data;
 	db->dl.buf_data = krealloc(db->dl.buf_data, db->dl.buf_data_size * 4,
 			GFP_KERNEL);
 	if (!db->dl.buf_data || IS_ERR(db->dl.buf_data)) {
+		kfree(old_buff_data);
+		db->dl.buf_data_size = 0;
 		dev_err(dev, "Failed to allocate buffer data space\n");
 		return -ENOMEM;
 	}
