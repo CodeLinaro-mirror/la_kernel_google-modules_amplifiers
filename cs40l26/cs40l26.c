@@ -2905,15 +2905,6 @@ out_free:
 	return error;
 }
 
-#if IS_ENABLED(CONFIG_INPUT_CS40L26_ATTR_UNDER_BUS)
-const struct attribute_group *cs40l26_dev_attr_groups[] = {
-	&cs40l26_dev_attr_group,
-	&cs40l26_dev_attr_cal_group,
-	&cs40l26_dev_attr_dbc_group,
-	NULL,
-};
-#endif
-
 static int cs40l26_erase_gpi_mapping(struct cs40l26_private *cs40l26, enum cs40l26_gpio_map mapping)
 {
 	u32 reg, base, offset;
@@ -3109,13 +3100,12 @@ static int cs40l26_input_init(struct cs40l26_private *cs40l26)
 		return error;
 	}
 #else
-	error = sysfs_create_groups(&cs40l26->dev->kobj, cs40l26_dev_attr_groups);
+	error = sysfs_create_groups(&cs40l26->dev->kobj, cs40l26_attr_groups);
 	if (error) {
 		dev_err(dev, "Failed to create sysfs groups: %d\n", error);
 		return error;
 	}
 #endif
-
 	cs40l26->vibe_init_success = true;
 
 	return 0;
@@ -5147,8 +5137,7 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 #if !IS_ENABLED(CONFIG_INPUT_CS40L26_ATTR_UNDER_BUS)
 		sysfs_remove_groups(&cs40l26->input->dev.kobj, cs40l26_attr_groups);
 #else
-		sysfs_remove_groups(&cs40l26->dev->kobj,
-				cs40l26_dev_attr_groups);
+		sysfs_remove_groups(&cs40l26->dev->kobj, cs40l26_attr_groups);
 #endif
 	}
 
