@@ -714,34 +714,6 @@ err_mutex:
 }
 static DEVICE_ATTR_RW(redc_comp_enable);
 
-static ssize_t fw_rev_show(struct device *dev,
-    struct device_attribute *attr, char *buf)
-{
-	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
-	unsigned int val;
-	int ret;
-
-	ret = pm_runtime_get_sync(cs40l26->dev);
-	if (ret < 0) {
-		cs40l26_resume_error_handle(cs40l26->dev, ret);
-		return ret;
-	}
-
-	ret = cl_dsp_fw_rev_get(cs40l26->dsp, &val);
-
-	pm_runtime_mark_last_busy(cs40l26->dev);
-	pm_runtime_put_autosuspend(cs40l26->dev);
-
-	if (ret)
-		return ret;
-
-	return snprintf(buf, PAGE_SIZE, "%d.%d.%d\n",
-		(int) CL_DSP_GET_MAJOR(val),
-		(int) CL_DSP_GET_MINOR(val),
-		(int) CL_DSP_GET_PATCH(val));
-}
-static DEVICE_ATTR_RO(fw_rev);
-
 static ssize_t id_show(struct device *dev,
     struct device_attribute *attr, char *buf)
 {
@@ -834,7 +806,6 @@ static struct attribute *cs40l26_dev_attrs[] = {
 	&dev_attr_delay_before_stop_playback_us.attr,
 	&dev_attr_f0_comp_enable.attr,
 	&dev_attr_redc_comp_enable.attr,
-	&dev_attr_fw_rev.attr,
 	&dev_attr_id.attr,
 	&dev_attr_swap_firmware.attr,
 	&dev_attr_owt_lib_compat.attr,
