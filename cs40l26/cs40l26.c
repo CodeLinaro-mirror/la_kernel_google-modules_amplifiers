@@ -244,11 +244,10 @@ int cs40l26_dbc_set(struct cs40l26_private *cs40l26, enum cs40l26_dbc_type dbc, 
 	struct device *dev = cs40l26->dev;
 	u32 reg, write_val;
 	int error;
-
+	// TODO b/318834244 revert before merging in cirrus 12.0 update.
+	// See b/316639261 and b/311315305 for details
 	if (val > cs40l26_dbc_params[dbc].max)
 		write_val = cs40l26_dbc_params[dbc].max;
-	else if (val < cs40l26_dbc_params[dbc].min)
-		write_val = cs40l26_dbc_params[dbc].min;
 	else
 		write_val = val;
 
