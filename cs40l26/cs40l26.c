@@ -5061,10 +5061,29 @@ EXPORT_SYMBOL_GPL(cs40l26_pm_exit);
 int cs40l26_suspend(struct device *dev)
 {
 	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
+	int ret, i;
+	u8 state;
 
 	dev_dbg(cs40l26->dev, "%s: Enabling hibernation\n", __func__);
 
-	return cs40l26_pm_state_transition(cs40l26, CS40L26_PM_STATE_ALLOW_HIBERNATE);
+	ret = cs40l26_pm_state_transition(cs40l26, CS40L26_PM_STATE_ALLOW_HIBERNATE);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < CS40L26_DSP_TIMEOUT_COUNT; i++) {
+		if (cs40l26_dsp_state_get(cs40l26, &state))
+			continue;
+
+		if (state != CS40L26_DSP_STATE_STANDBY) {
+			cs40l26->vibe_state = CS40L26_VIBE_STATE_STOPPED;
+			cs40l26->effects_in_flight = 0;
+			break;
+		}
+
+		usleep_range(CS40L26_DSP_TIMEOUT_US_MIN, CS40L26_DSP_TIMEOUT_US_MAX);
+	}
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(cs40l26_suspend);
 
@@ -5106,10 +5125,29 @@ EXPORT_SYMBOL_GPL(cs40l26_resume_error_handle);
 int cs40l26_resume(struct device *dev)
 {
 	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
+	int ret, i;
+	u8 state;
 
 	dev_dbg(cs40l26->dev, "%s: Disabling hibernation\n", __func__);
 
-	return cs40l26_pm_state_transition(cs40l26, CS40L26_PM_STATE_PREVENT_HIBERNATE);
+	ret = cs40l26_pm_state_transition(cs40l26, CS40L26_PM_STATE_PREVENT_HIBERNATE);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < CS40L26_DSP_TIMEOUT_COUNT; i++) {
+		if (cs40l26_dsp_state_get(cs40l26, &state))
+			continue;
+
+		if (state != CS40L26_DSP_STATE_STANDBY) {
+			cs40l26->vibe_state = CS40L26_VIBE_STATE_STOPPED;
+			cs40l26->effects_in_flight = 0;
+			break;
+		}
+
+		usleep_range(CS40L26_DSP_TIMEOUT_US_MIN, CS40L26_DSP_TIMEOUT_US_MAX);
+	}
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(cs40l26_resume);
 
