@@ -220,17 +220,21 @@ static int cl_dsp_host_buffer_data_read(struct cl_dsp_debugfs *db,
 	u32 start_reg, offset = db->dl.buf_data_size;
 	struct regmap *regmap = db->core->regmap;
 	struct device *dev = db->core->dev;
+	size_t new_data_size;
+	u32 *new_data;
 	int ret;
 
 	start_reg = host_buffer_data_reg(&db->dl, (unsigned long)read_index);
 
-	db->dl.buf_data_size += num_words;
-	db->dl.buf_data = krealloc(db->dl.buf_data, db->dl.buf_data_size * 4,
-			GFP_KERNEL);
-	if (!db->dl.buf_data || IS_ERR(db->dl.buf_data)) {
-		dev_err(dev, "Failed to allocate buffer data space\n");
+	new_data_size = db->dl.buf_data_size + num_words;
+	new_data = krealloc(db->dl.buf_data, new_data_size * sizeof(u32), GFP_KERNEL);
+	if (IS_ERR_OR_NULL(new_data)) {
+		dev_err(dev, "Failed to re-allocate buffer data space\n");
 		return -ENOMEM;
 	}
+	db->dl.buf_data_size = new_data_size;
+
+	db->dl.buf_data = new_data;
 
 	ret = regmap_bulk_read(regmap, start_reg, db->dl.buf_data + offset,
 			num_words);
@@ -319,7 +323,7 @@ int cl_dsp_logger_update(struct cl_dsp_debugfs *db)
 
 	return 0;
 }
-EXPORT_SYMBOL(cl_dsp_logger_update);
+EXPORT_SYMBOL_GPL(cl_dsp_logger_update);
 
 static int cl_dsp_debugfs_logger_open(struct inode *inode, struct file *file)
 {
@@ -452,9 +456,9 @@ static int cl_dsp_logger_init(struct cl_dsp_debugfs *db)
 		return ret;
 
 	/* Set next_read_index to -1 to reset logger */
-	ret = cl_dsp_host_buffer_field_write(
-		db, HOST_BUFFER_FIELD(next_read_index),
-		CL_DSP_HOST_BUFFER_READ_INDEX_RESET);
+	ret = cl_dsp_host_buffer_field_write(db,
+			HOST_BUFFER_FIELD(next_read_index),
+			CL_DSP_HOST_BUFFER_READ_INDEX_RESET);
 	if (ret)
 		dev_err(db->core->dev, "Failed to reset event logger\n");
 
@@ -509,17 +513,17 @@ struct cl_dsp_debugfs *cl_dsp_debugfs_create(struct cl_dsp *dsp,
 
 	return db;
 }
-EXPORT_SYMBOL(cl_dsp_debugfs_create);
+EXPORT_SYMBOL_GPL(cl_dsp_debugfs_create);
 
 void cl_dsp_debugfs_destroy(struct cl_dsp_debugfs *db)
 {
 	if (IS_ERR_OR_NULL(db))
- 		return;
+		return;
 
 	debugfs_remove_recursive(db->debugfs_node);
 	kfree(db);
 }
-EXPORT_SYMBOL(cl_dsp_debugfs_destroy);
+EXPORT_SYMBOL_GPL(cl_dsp_debugfs_destroy);
 
 #endif /* CONFIG_DEBUG_FS */
 
