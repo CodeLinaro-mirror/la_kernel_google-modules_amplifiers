@@ -14,159 +14,58 @@
 #include "cs40l26.h"
 
 #ifdef CONFIG_DEBUG_FS
-static ssize_t cs40l26_fw_ctrl_name_read(struct file *file, char __user *user_buf, size_t count,
-		loff_t *ppos)
+static int cs40l26_wseq_get(struct cs40l26_private *cs40l26,
+		struct cs40l26_wseq *wseq, char **wseq_str)
 {
-	struct cs40l26_private *cs40l26 = file->private_data;
-	ssize_t error = 0;
+	char str[CS40L26_WSEQ_STR_LINE_LEN];
+	struct cs40l26_wseq_op *op;
+	int error;
 
-	mutex_lock(&cs40l26->lock);
-
-	if (cs40l26->dbg_fw_ctrl_name)
-		error = simple_read_from_buffer(user_buf, count, ppos, cs40l26->dbg_fw_ctrl_name,
-				strlen(cs40l26->dbg_fw_ctrl_name));
-
-	mutex_unlock(&cs40l26->lock);
-
-	return error;
-}
-
-static ssize_t cs40l26_fw_ctrl_name_write(struct file *file, const char __user *user_buf,
-		size_t count, loff_t *ppos)
-{
-	struct cs40l26_private *cs40l26 = file->private_data;
-	ssize_t error = 0;
-
-	mutex_lock(&cs40l26->lock);
-
-	kfree(cs40l26->dbg_fw_ctrl_name);
-	cs40l26->dbg_fw_ctrl_name = NULL;
-
-	cs40l26->dbg_fw_ctrl_name = kzalloc(count, GFP_KERNEL);
-	if (!cs40l26->dbg_fw_ctrl_name) {
-		error = -ENOMEM;
-		goto err_mutex;
-	}
-
-	error = simple_write_to_buffer(cs40l26->dbg_fw_ctrl_name, count, ppos, user_buf, count);
-
-err_mutex:
-	mutex_unlock(&cs40l26->lock);
-
-	return error ? error : count;
-}
-
-static ssize_t cs40l26_fw_algo_id_read(struct file *file, char __user *user_buf, size_t count,
-		loff_t *ppos)
-{
-	struct cs40l26_private *cs40l26 = file->private_data;
-	ssize_t error;
-	char *str;
-
-	str = kzalloc(CS40L26_ALGO_ID_MAX_STR_LEN, GFP_KERNEL);
-	if (!str)
-		return -ENOMEM;
-
-	mutex_lock(&cs40l26->lock);
-
-	snprintf(str, count, "0x%06X\n", cs40l26->dbg_fw_algo_id);
-
-	mutex_unlock(&cs40l26->lock);
-
-	error = simple_read_from_buffer(user_buf, count, ppos, str, strlen(str));
-
-	kfree(str);
-
-	return error;
-}
-
-static ssize_t cs40l26_fw_algo_id_write(struct file *file, const char __user *user_buf,
-		size_t count, loff_t *ppos)
-{
-	struct cs40l26_private *cs40l26 = file->private_data;
-	ssize_t error;
-	char *str;
-	u32 val;
-
-	str = kzalloc(count, GFP_KERNEL);
-	if (!str)
-		return -ENOMEM;
-
-	simple_write_to_buffer(str, count, ppos, user_buf, count);
-
-	error = kstrtou32(str, 16, &val);
-	if (error)
-		goto exit_free;
-
-	mutex_lock(&cs40l26->lock);
-
-	cs40l26->dbg_fw_algo_id = val;
-
-	mutex_unlock(&cs40l26->lock);
-
-exit_free:
-
-	kfree(str);
-
-	return error ? error : count;
-}
-
-static ssize_t cs40l26_fw_ctrl_val_read(struct file *file, char __user *user_buf, size_t count,
-		loff_t *ppos)
-{
-	struct cs40l26_private *cs40l26 = file->private_data;
-	u32 reg, val, mem_type;
-	char *result, *input;
-	ssize_t error;
-
-	if (!cs40l26->dbg_fw_ctrl_name || !cs40l26->dbg_fw_algo_id)
-		return -ENODEV;
-
-	if (strlen(cs40l26->dbg_fw_ctrl_name) == 0)
+	if (list_empty(&wseq->ops) || wseq->num_ops <= 0) {
+		dev_err(cs40l26->dev, "Write sequencer is empty\n");
 		return -ENODATA;
+	}
 
-	error = cs40l26_pm_enter(cs40l26->dev);
-	if (error)
-		return error;
+	list_for_each_entry(op, &wseq->ops, list) {
+		error = snprintf(str, CS40L26_WSEQ_STR_LINE_LEN,
+				"0x%08X: Code = 0x%02X, Addr = 0x%08X, Data = 0x%08X\n",
+				wseq->base_addr + op->offset, op->operation, op->address, op->data);
+		if (error <= 0)
+			return -EINVAL;
+
+		strncat(*wseq_str, str, CS40L26_WSEQ_STR_LINE_LEN);
+	}
+
+	return 0;
+}
+
+static ssize_t cs40l26_active_seq_read(struct file *file, char __user *user_buf,
+					size_t count, loff_t *ppos)
+{
+	struct cs40l26_private *cs40l26 = file->private_data;
+	char *aseq_str = NULL;
+	ssize_t error, aseq_str_size;
 
 	mutex_lock(&cs40l26->lock);
 
-	mem_type  = cs40l26->dbg_fw_ym ? CL_DSP_YM_UNPACKED_TYPE : CL_DSP_XM_UNPACKED_TYPE;
-
-	input = kzalloc(strlen(cs40l26->dbg_fw_ctrl_name), GFP_KERNEL);
-	if (!input) {
+	aseq_str_size = CS40L26_WSEQ_STR_LINE_LEN * cs40l26->aseq.num_ops;
+	aseq_str = kzalloc(aseq_str_size, GFP_KERNEL);
+	if (!aseq_str) {
 		error = -ENOMEM;
 		goto err_mutex;
 	}
 
-	snprintf(input, strlen(cs40l26->dbg_fw_ctrl_name), "%s", cs40l26->dbg_fw_ctrl_name);
-
-	error = cl_dsp_get_reg(cs40l26->dsp, input, mem_type, cs40l26->dbg_fw_algo_id, &reg);
-	kfree(input);
+	error = cs40l26_wseq_get(cs40l26, &cs40l26->aseq, &aseq_str);
 	if (error)
-		goto err_mutex;
+		goto err_free;
 
-	error = regmap_read(cs40l26->regmap, reg, &val);
-	if (error) {
-		dev_err(cs40l26->dev, "Failed to read fw control\n");
-		goto err_mutex;
-	}
+	error = simple_read_from_buffer(user_buf, count, ppos, aseq_str, aseq_str_size);
 
-	result = kzalloc(CS40L26_ALGO_ID_MAX_STR_LEN, GFP_KERNEL);
-	if (!result) {
-		error = -ENOMEM;
-		goto err_mutex;
-	}
-
-	snprintf(result, CS40L26_ALGO_ID_MAX_STR_LEN, "0x%08X\n", val);
-	error = simple_read_from_buffer(user_buf, count, ppos, result, strlen(result));
-
-	kfree(result);
+err_free:
+	kfree(aseq_str);
 
 err_mutex:
 	mutex_unlock(&cs40l26->lock);
-
-	cs40l26_pm_exit(cs40l26->dev);
 
 	return error;
 }
@@ -176,70 +75,27 @@ static ssize_t cs40l26_power_on_seq_read(struct file *file, char __user *user_bu
 {
 	struct cs40l26_private *cs40l26 = file->private_data;
 	char *pseq_str = NULL;
-	char str[CS40L26_PSEQ_STR_LINE_LEN];
 	ssize_t error, pseq_str_size;
-	struct cs40l26_pseq_op *op;
-	u32 addr, data;
 
 	mutex_lock(&cs40l26->lock);
 
-	if (list_empty(&cs40l26->pseq_op_head) || cs40l26->pseq_num_ops <= 0) {
-		dev_err(cs40l26->dev, "Power on sequence is empty\n");
-		error = -ENODATA;
-		goto err_mutex;
-	}
-
-	pseq_str_size = CS40L26_PSEQ_STR_LINE_LEN * cs40l26->pseq_num_ops;
+	pseq_str_size = CS40L26_WSEQ_STR_LINE_LEN * cs40l26->pseq.num_ops;
 	pseq_str = kzalloc(pseq_str_size, GFP_KERNEL);
 	if (!pseq_str) {
 		error = -ENOMEM;
 		goto err_mutex;
 	}
 
-	list_for_each_entry_reverse(op, &cs40l26->pseq_op_head, list) {
-		switch (op->operation) {
-		case CS40L26_PSEQ_OP_WRITE_FULL:
-			addr = CS40L26_PSEQ_FULL_ADDR_GET(op->words[0], op->words[1]);
-			data = CS40L26_PSEQ_FULL_DATA_GET(op->words[1], op->words[2]);
-			break;
-		case CS40L26_PSEQ_OP_WRITE_H16:
-		case CS40L26_PSEQ_OP_WRITE_L16:
-			addr = CS40L26_PSEQ_X16_ADDR_GET(op->words[0], op->words[1]);
-			if (op->operation == CS40L26_PSEQ_OP_WRITE_H16)
-				data = CS40L26_PSEQ_H16_DATA_GET(op->words[1]);
-			else
-				data = CS40L26_PSEQ_L16_DATA_GET(op->words[1]);
-			break;
-		case CS40L26_PSEQ_OP_WRITE_ADDR8:
-			addr = CS40L26_PSEQ_ADDR8_ADDR_GET(op->words[0]);
-			data = CS40L26_PSEQ_ADDR8_DATA_GET(op->words[0], op->words[1]);
-			break;
-		case CS40L26_PSEQ_OP_END:
-			addr = CS40L26_PSEQ_OP_END_ADDR;
-			data = CS40L26_PSEQ_OP_END_DATA;
-			break;
-		default:
-			dev_err(cs40l26->dev, "Unrecognized Op Code: 0x%02X\n", op->operation);
-			error = -EINVAL;
-			goto err_mutex;
-		}
-
-		error = snprintf(str, CS40L26_PSEQ_STR_LINE_LEN,
-				"0x%08X: code = 0x%02X, Addr = 0x%08X, Data = 0x%08X\n",
-				cs40l26->pseq_base + op->offset, op->operation, addr, data);
-		if (error <= 0) {
-			error = -EINVAL;
-			goto err_mutex;
-		}
-
-		strncat(pseq_str, str, CS40L26_PSEQ_STR_LINE_LEN);
-	}
+	error = cs40l26_wseq_get(cs40l26, &cs40l26->pseq, &pseq_str);
+	if (error)
+		goto err_free;
 
 	error = simple_read_from_buffer(user_buf, count, ppos, pseq_str, pseq_str_size);
 
-err_mutex:
+err_free:
 	kfree(pseq_str);
 
+err_mutex:
 	mutex_unlock(&cs40l26->lock);
 
 	return error;
@@ -366,13 +222,13 @@ static ssize_t cs40l26_hw_val_write(struct file *file, const char __user *user_b
 	if (error)
 		goto exit_mutex;
 
-	error = cs40l26_pseq_write(cs40l26, cs40l26->dbg_hw_reg, (val & GENMASK(31, 16)) >> 16,
-			true, CS40L26_PSEQ_OP_WRITE_H16);
+	error = cs40l26_wseq_write(cs40l26, cs40l26->dbg_hw_reg, (val & GENMASK(31, 16)) >> 16,
+			true, CS40L26_WSEQ_OP_WRITE_H16, &cs40l26->pseq);
 	if (error)
 		goto exit_mutex;
 
-	error = cs40l26_pseq_write(cs40l26, cs40l26->dbg_hw_reg, (val & GENMASK(15, 0)),
-			true, CS40L26_PSEQ_OP_WRITE_L16);
+	error = cs40l26_wseq_write(cs40l26, cs40l26->dbg_hw_reg, (val & GENMASK(15, 0)),
+			true, CS40L26_WSEQ_OP_WRITE_L16, &cs40l26->pseq);
 
 exit_mutex:
 	mutex_unlock(&cs40l26->lock);
@@ -409,26 +265,10 @@ static const struct {
 	const struct file_operations fops;
 } cs40l26_debugfs_fops[] = {
 	{
-		.name = "fw_ctrl_name",
+		.name = "active_seq",
 		.fops = {
 			.open = simple_open,
-			.read = cs40l26_fw_ctrl_name_read,
-			.write = cs40l26_fw_ctrl_name_write,
-		},
-	},
-	{
-		.name = "fw_algo_id",
-		.fops = {
-			.open = simple_open,
-			.read = cs40l26_fw_algo_id_read,
-			.write = cs40l26_fw_algo_id_write,
-		},
-	},
-	{
-		.name = "fw_ctrl_val",
-		.fops = {
-			.open = simple_open,
-			.read = cs40l26_fw_ctrl_val_read,
+			.read = cs40l26_active_seq_read,
 		},
 	},
 	{
@@ -468,14 +308,10 @@ void cs40l26_debugfs_init(struct cs40l26_private *cs40l26)
 	if (!root)
 		return;
 
-	debugfs_create_bool("fw_ym_space", CL_DSP_DEBUGFS_RW_FILE_MODE, root, &cs40l26->dbg_fw_ym);
-
 	for (i = 0; i < ARRAY_SIZE(cs40l26_debugfs_fops); i++)
 		debugfs_create_file(cs40l26_debugfs_fops[i].name, CL_DSP_DEBUGFS_RW_FILE_MODE,
 				root, cs40l26, &cs40l26_debugfs_fops[i].fops);
 
-	cs40l26->dbg_fw_ym = false;
-	cs40l26->dbg_fw_algo_id = CS40L26_VIBEGEN_ALGO_ID;
 	cs40l26->debugfs_root = root;
 
 	cs40l26_hw_debugfs_init(cs40l26);
@@ -495,8 +331,6 @@ void cs40l26_debugfs_cleanup(struct cs40l26_private *cs40l26)
 {
 	cl_dsp_debugfs_destroy(cs40l26->cl_dsp_db);
 	cs40l26->cl_dsp_db = NULL;
-	kfree(cs40l26->dbg_fw_ctrl_name);
-	cs40l26->dbg_fw_ctrl_name = NULL;
 	debugfs_remove_recursive(cs40l26->debugfs_root);
 }
 EXPORT_SYMBOL_GPL(cs40l26_debugfs_cleanup);
