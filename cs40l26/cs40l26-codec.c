@@ -16,6 +16,7 @@ static const struct cs40l26_pll_sysclk_config cs40l26_pll_sysclk[] = {
 };
 
 extern bool cs40l26_loaded;
+extern int snd_cs40l26_loaded;
 
 static int cs40l26_get_clk_config(u32 freq, u8 *clk_cfg)
 {
@@ -1124,12 +1125,16 @@ static int cs40l26_codec_driver_probe(struct platform_device *pdev)
 	if (!cs40l26_loaded) {
 		/* cs40l26 did not load successfully */
 		dev_err(&pdev->dev, "Skipping cs40l26-codec probe\n");
-		return -EIO;
+		error = -EIO;
+		goto failed;
 	}
 
 	codec = devm_kzalloc(&pdev->dev, sizeof(struct cs40l26_codec), GFP_KERNEL);
-	if (!codec)
-		return -ENOMEM;
+	if (!codec) {
+		dev_err(&pdev->dev, "devm_kzalloc failure\n");
+		error = -ENOMEM;
+		goto failed;
+	}
 
 	codec->core = cs40l26;
 	codec->regmap = cs40l26->regmap;
@@ -1141,9 +1146,17 @@ static int cs40l26_codec_driver_probe(struct platform_device *pdev)
 
 	error = snd_soc_register_component(&pdev->dev, &soc_codec_dev_cs40l26,
 			cs40l26_dai, ARRAY_SIZE(cs40l26_dai));
-	if (error < 0)
+	if (error < 0) {
 		dev_err(&pdev->dev, "Failed to register codec: %d\n", error);
+		goto failed;
+	} else {
+		snd_cs40l26_loaded = 1;
+	}
 
+	return 0;
+
+failed:
+	snd_cs40l26_loaded = -1;
 	return error;
 }
 
