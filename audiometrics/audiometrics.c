@@ -27,6 +27,8 @@
 #define AUDIOMETRIC_CH_LENGTH 16
 #define AMCS_MAX_MINOR (1U)
 #define AMCS_CDEV_NAME "amcs"
+#define CCA_SOURCE_MAX 2
+#define CCA_SOURCE_VOICE 1
 
 static struct platform_device *amcs_pdev;
 
@@ -68,6 +70,13 @@ struct audio_sz_type {
 	char hwinfo_part_number[AUDIOMETRIC_CH_LENGTH];
 	struct wdsp_stat_priv_type wdsp_stat_priv;
 	uint32_t mic_broken_degrade;
+	uint32_t ams_count;
+	uint32_t cs_count;
+	uint32_t cca_active[CCA_SOURCE_MAX];
+	uint32_t cca_enable[CCA_SOURCE_MAX];
+	uint32_t cca_cs[CCA_SOURCE_MAX];
+	int32_t voice_call_count;
+	int32_t voip_call_count;
 };
 
 struct audiometrics_priv_type {
@@ -84,13 +93,11 @@ struct audiometrics_priv_type {
 
 static void amcs_report_mic_uevent(uint32_t mic_state, struct audiometrics_priv_type *priv)
 {
-	char event[25] = "";
+	char event[25];
 	char *env[] = { event, NULL };
 
-	uint8_t mic_break =
-		mic_state & MIC_BREAK_STAT_MIC_BREAK_MASK;
-	uint8_t mic_degrade =
-		mic_state & MIC_BREAK_STAT_MIC_DEGRADE_MASK >> MIC_DEGRADE_SHIFT_BITS;
+	uint8_t mic_break = FIELD_GET(MIC_BREAK_STAT_MIC_BREAK_MASK, mic_state);
+	uint8_t mic_degrade = FIELD_GET(MIC_BREAK_STAT_MIC_DEGRADE_MASK, mic_state);
 
 	if (IS_ERR_OR_NULL(priv))
 		return;
@@ -164,60 +171,62 @@ static ssize_t speaker_impedance_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct audiometrics_priv_type *priv = NULL;
-	int counts = 0;
+	int i, length;
 	int scale = 100000;
 
 	if (IS_ERR_OR_NULL(dev))
-		return -EINVAL;
+		return -ENODEV;
 
 	priv = dev_get_drvdata(dev);
 
 	if (IS_ERR_OR_NULL(priv))
-		return -EINVAL;
+		return -ENODEV;
 
 	mutex_lock(&priv->lock);
 
-	counts = scnprintf(buf, PAGE_SIZE, "%d.%05d,%d.%05d",
-			priv->sz.speaker_impedance[0] / scale,
-			priv->sz.speaker_impedance[0] % scale,
-			priv->sz.speaker_impedance[1] / scale,
-			priv->sz.speaker_impedance[1] % scale);
+	length = 0;
+	for (i = 0; i < SPEAKER_MAX_COUNT; i++) {
+		if (priv->sz.speaker_impedance[i] < 0)
+			continue;
+
+		length += scnprintf(buf + length, PAGE_SIZE - length, "%.*s%d.%05d", i, ",",
+				priv->sz.speaker_impedance[i] / scale,
+				priv->sz.speaker_impedance[i] % scale);
+	}
 
 	mutex_unlock(&priv->lock);
-
-	dev_dbg(dev, "%s: %s\n", __func__, buf);
-
-	return counts;
+	return length;
 }
 
 static ssize_t speaker_temp_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct audiometrics_priv_type *priv = NULL;
-	int counts = 0;
+	int i, length;
 	int scale = 100000;
 
 	if (IS_ERR_OR_NULL(dev))
-		return -EINVAL;
+		return -ENODEV;
 
 	priv = dev_get_drvdata(dev);
 
 	if (IS_ERR_OR_NULL(priv))
-		return -EINVAL;
+		return -ENODEV;
 
 	mutex_lock(&priv->lock);
 
-	counts = scnprintf(buf, PAGE_SIZE, "%d.%05d,%d.%05d",
-			priv->sz.speaker_temp[0] / scale,
-			priv->sz.speaker_temp[0] % scale,
-			priv->sz.speaker_temp[1] / scale,
-			priv->sz.speaker_temp[1] % scale);
+	length = 0;
+	for (i = 0; i < SPEAKER_MAX_COUNT; i++) {
+		if (priv->sz.speaker_temp[i] < 0)
+			continue;
+
+		length += scnprintf(buf + length, PAGE_SIZE - length, "%.*s%d.%05d", i, ",",
+				priv->sz.speaker_temp[i] / scale,
+				priv->sz.speaker_temp[i] % scale);
+	}
 
 	mutex_unlock(&priv->lock);
-
-	dev_dbg(dev, "%s: %s\n", __func__, buf);
-
-	return counts;
+	return length;
 }
 
 
@@ -225,30 +234,31 @@ static ssize_t speaker_excursion_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct audiometrics_priv_type *priv = NULL;
-	int counts = 0;
+	int i, length;
 	int scale = 100000;
 
 	if (IS_ERR_OR_NULL(dev))
-		return -EINVAL;
+		return -ENODEV;
 
 	priv = dev_get_drvdata(dev);
 
 	if (IS_ERR_OR_NULL(priv))
-		return -EINVAL;
+		return -ENODEV;
 
 	mutex_lock(&priv->lock);
 
-	counts = scnprintf(buf, PAGE_SIZE, "%d.%05d,%d.%05d",
-			priv->sz.speaker_excursion[0] / scale,
-			priv->sz.speaker_excursion[0] % scale,
-			priv->sz.speaker_excursion[1] / scale,
-			priv->sz.speaker_excursion[1] % scale);
+	length = 0;
+	for (i = 0; i < SPEAKER_MAX_COUNT; i++) {
+		if (priv->sz.speaker_excursion[i] < 0)
+			continue;
+
+		length += scnprintf(buf + length, PAGE_SIZE - length, "%.*s%d.%05d", i, ",",
+				priv->sz.speaker_excursion[i] / scale,
+				priv->sz.speaker_excursion[i] % scale);
+	}
 
 	mutex_unlock(&priv->lock);
-
-	dev_dbg(dev, "%s: %s\n", __func__, buf);
-
-	return counts;
+	return length;
 
 }
 
@@ -257,27 +267,29 @@ static ssize_t speaker_heartbeat_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct audiometrics_priv_type *priv = NULL;
-	int counts = 0;
+	int i, length;
 
 	if (IS_ERR_OR_NULL(dev))
-		return -EINVAL;
+		return -ENODEV;
 
 	priv = dev_get_drvdata(dev);
 
 	if (IS_ERR_OR_NULL(priv))
-		return -EINVAL;
+		return -ENODEV;
 
 	mutex_lock(&priv->lock);
 
-	counts = scnprintf(buf, PAGE_SIZE, "%d,%d",
-			priv->sz.speaker_heartbeat[0],
-			priv->sz.speaker_heartbeat[1]);
+	length = 0;
+	for (i = 0; i < SPEAKER_MAX_COUNT; i++) {
+		if (priv->sz.speaker_heartbeat[i] < 0)
+			continue;
+
+		length += scnprintf(buf + length, PAGE_SIZE - length, "%.*s%d", i, ",",
+					priv->sz.speaker_heartbeat[i]);
+	}
 
 	mutex_unlock(&priv->lock);
-
-	dev_dbg(dev, "%s: %s\n", __func__, buf);
-
-	return counts;
+	return length;
 }
 
 static ssize_t codec_crashed_counter_show(struct device *dev,
@@ -343,6 +355,115 @@ static ssize_t mic_broken_degrade_show(struct device *dev,
 	return counts;
 }
 
+static ssize_t ams_cs_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct audiometrics_priv_type *priv;
+	int counts;
+
+	if (IS_ERR_OR_NULL(dev))
+		return -EINVAL;
+
+	priv = dev_get_drvdata(dev);
+
+	if (IS_ERR_OR_NULL(priv))
+		return -EINVAL;
+
+	mutex_lock(&priv->lock);
+	counts = scnprintf(buf, PAGE_SIZE, "%u,%u", priv->sz.ams_count, priv->sz.cs_count);
+	mutex_unlock(&priv->lock);
+
+	return counts;
+}
+
+static ssize_t ams_rate_read_once_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct audiometrics_priv_type *priv;
+	int counts;
+	uint milli_rate = 0;
+	const int scale = 100000;
+
+
+	if (IS_ERR_OR_NULL(dev))
+		return -EINVAL;
+
+	priv = dev_get_drvdata(dev);
+
+	if (IS_ERR_OR_NULL(priv))
+		return -EINVAL;
+
+	mutex_lock(&priv->lock);
+
+	if (priv->sz.cs_count)
+		milli_rate = (priv->sz.ams_count * scale / priv->sz.cs_count);
+
+	if (milli_rate > scale)
+		milli_rate = scale;
+
+	counts = scnprintf(buf, PAGE_SIZE, "%u", milli_rate);
+
+	priv->sz.ams_count = 0;
+	priv->sz.cs_count = 0;
+
+	mutex_unlock(&priv->lock);
+	return counts;
+}
+
+static ssize_t cca_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct audiometrics_priv_type *priv = dev_get_drvdata(dev);
+	int length;
+
+	mutex_lock(&priv->lock);
+	length = sysfs_emit(buf, "%u %u %u", priv->sz.cca_active[CCA_SOURCE_VOICE],
+			priv->sz.cca_enable[CCA_SOURCE_VOICE], priv->sz.cca_cs[CCA_SOURCE_VOICE]);
+	mutex_unlock(&priv->lock);
+
+	return length;
+}
+
+static ssize_t cca_count_read_once_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct audiometrics_priv_type *priv = dev_get_drvdata(dev);
+	int i, length;
+
+	mutex_lock(&priv->lock);
+	length = 0;
+	for (i = 0; i < CCA_SOURCE_MAX; i++) {
+		length += sysfs_emit_at(buf, length, "%u %u ", priv->sz.cca_active[i],
+				priv->sz.cca_enable[i]);
+		priv->sz.cca_active[i] = 0;
+		priv->sz.cca_enable[i] = 0;
+	}
+	buf[--length] = 0;
+	mutex_unlock(&priv->lock);
+	return length;
+}
+
+/*
+ * Report call counts including voice-call and VoIP-call.
+ * Ex: result 10 20
+ *
+ *     means there are 10 voice-call and 20 VoIP-call.
+ */
+static ssize_t call_count_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct audiometrics_priv_type *priv = dev_get_drvdata(dev);
+	int length = 0;
+
+	mutex_lock(&priv->lock);
+	length = sysfs_emit(buf, "%d %d", priv->sz.voice_call_count,
+			priv->sz.voip_call_count);
+	mutex_unlock(&priv->lock);
+	priv->sz.voice_call_count = 0;
+	priv->sz.voip_call_count = 0;
+	return length;
+}
+
 static int amcs_cdev_open(struct inode *inode, struct file *file)
 {
 	struct audiometrics_priv_type *priv = container_of(inode->i_cdev,
@@ -363,6 +484,7 @@ static long amcs_cdev_unlocked_ioctl(struct file *file, unsigned int cmd, unsign
 	long ret = -EINVAL;
 	int i = 0;
 	struct amcs_params params;
+	uint32_t cca_source;
 
 	dev_dbg(priv->device, "%s cmd = 0x%x", __func__, cmd);
 
@@ -466,6 +588,77 @@ static long amcs_cdev_unlocked_ioctl(struct file *file, unsigned int cmd, unsign
 
 		break;
 
+		case AMCS_OP_AMS:
+			mutex_lock(&priv->lock);
+			if (params.val[0] == AMCS_OP2_GET) {
+				params.val[1] =	priv->sz.ams_count;
+				params.val[2] =	priv->sz.cs_count;
+			} else if (params.val[0] == AMCS_OP2_SET) {
+				priv->sz.ams_count = params.val[1];
+				priv->sz.cs_count = params.val[2];
+			}
+			mutex_unlock(&priv->lock);
+
+			if (!copy_to_user((struct amcs_params *)arg, &params, _IOC_SIZE(cmd)))
+				ret = 0;
+			else
+				ret = -EINVAL;
+		break;
+
+		case AMCS_OP_AMS_INCREASE:
+			mutex_lock(&priv->lock);
+			if (params.val[0] == AMCS_OP2_SET) {
+				priv->sz.ams_count += params.val[1];
+				priv->sz.cs_count += params.val[2];
+			}
+			mutex_unlock(&priv->lock);
+			ret = 0;
+		break;
+
+		case AMCS_OP_CCA:
+			mutex_lock(&priv->lock);
+			if (params.val[0] == AMCS_OP2_GET) {
+				params.val[1] = priv->sz.cca_active[CCA_SOURCE_VOICE];
+				params.val[2] = priv->sz.cca_enable[CCA_SOURCE_VOICE];
+				params.val[3] = priv->sz.cca_cs[CCA_SOURCE_VOICE];
+			} else if (params.val[0] == AMCS_OP2_SET) {
+				priv->sz.cca_active[CCA_SOURCE_VOICE] = params.val[1];
+				priv->sz.cca_enable[CCA_SOURCE_VOICE] = params.val[2];
+				priv->sz.cca_cs[CCA_SOURCE_VOICE] = params.val[3];
+			}
+			mutex_unlock(&priv->lock);
+
+			if (!copy_to_user((struct amcs_params *)arg, &params, _IOC_SIZE(cmd)))
+				ret = 0;
+			else
+				ret = -EINVAL;
+		break;
+
+		case AMCS_OP_CCA_INCREASE:
+			ret = 0;
+			if (params.val[0] == AMCS_OP2_SET) {
+				cca_source = params.val[4];
+				if (cca_source >= CCA_SOURCE_MAX) {
+					ret = -EINVAL;
+					break;
+				}
+
+				mutex_lock(&priv->lock);
+				priv->sz.cca_active[cca_source] += params.val[1];
+				priv->sz.cca_enable[cca_source] += params.val[2];
+				priv->sz.cca_cs[cca_source] += params.val[3];
+				mutex_unlock(&priv->lock);
+			}
+			break;
+
+		case AMCS_OP_CALL_COUNT_INCREASE:
+			ret = 0;
+			if (params.val[0])
+				priv->sz.voice_call_count++;
+			else
+				priv->sz.voip_call_count++;
+			break;
+
 		default:
 			dev_warn(priv->device, "%s, unsupported op = %d\n", __func__, params.op);
 			ret = -EINVAL;
@@ -525,6 +718,11 @@ static DEVICE_ATTR_RO(hwinfo_part_number);
 static DEVICE_ATTR_RO(wdsp_stat);
 static DEVICE_ATTR_RO(mic_broken_degrade);
 static DEVICE_ATTR_RO(codec_crashed_counter);
+static DEVICE_ATTR_RO(ams_cs);
+static DEVICE_ATTR_RO(ams_rate_read_once);
+static DEVICE_ATTR_RO(cca);
+static DEVICE_ATTR_RO(cca_count_read_once);
+static DEVICE_ATTR_RO(call_count);
 
 
 static struct attribute *audiometrics_fs_attrs[] = {
@@ -538,6 +736,11 @@ static struct attribute *audiometrics_fs_attrs[] = {
 	&dev_attr_wdsp_stat.attr,
 	&dev_attr_mic_broken_degrade.attr,
 	&dev_attr_codec_crashed_counter.attr,
+	&dev_attr_ams_cs.attr,
+	&dev_attr_ams_rate_read_once.attr,
+	&dev_attr_cca.attr,
+	&dev_attr_cca_count_read_once.attr,
+	&dev_attr_call_count.attr,
 	NULL,
 };
 
@@ -561,6 +764,27 @@ static void init_hwinfo_revision(struct audiometrics_priv_type *priv)
 	scnprintf(priv->sz.hwinfo_part_number, AUDIOMETRIC_CH_LENGTH, "%s", "AOC");
 	mutex_unlock(&priv->lock);
 }
+
+static void init_suez_speaker_default(struct audiometrics_priv_type *priv)
+{
+	int i;
+	mutex_lock(&priv->lock);
+	for (i = 0; i < SPEAKER_MAX_COUNT && i < 2; i++) {
+		priv->sz.speaker_impedance[i] = 0;
+		priv->sz.speaker_excursion[i] = 0;
+		priv->sz.speaker_temp[i] = 0;
+		priv->sz.speaker_heartbeat[i] = 0;
+	}
+
+	for (i = 2; i < SPEAKER_MAX_COUNT; i++) {
+		priv->sz.speaker_impedance[i] = -1;
+		priv->sz.speaker_excursion[i] = -1;
+		priv->sz.speaker_temp[i] = -1;
+		priv->sz.speaker_heartbeat[i] = -1;
+	}
+	mutex_unlock(&priv->lock);
+}
+
 
 static int amcs_init_cdev(struct audiometrics_priv_type *priv)
 {
@@ -657,6 +881,7 @@ static int audiometrics_platform_probe(struct platform_device *pdev)
 	}
 
 	init_hwinfo_revision(priv);
+	init_suez_speaker_default(priv);
 
 	dev_dbg(&pdev->dev, "%s registered\n", __func__);
 	return 0;
