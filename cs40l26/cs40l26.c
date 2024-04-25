@@ -5439,7 +5439,6 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 	cs40l26_loaded = false;
 
 	disable_irq(cs40l26->irq);
-	mutex_destroy(&cs40l26->lock);
 
 	cs40l26_pm_runtime_teardown(cs40l26);
 
@@ -5451,6 +5450,9 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 		cancel_work_sync(&cs40l26->erase_work);
 		destroy_workqueue(cs40l26->vibe_workqueue);
 	}
+
+	del_timer_sync(&cs40l26->hibernate_timer);
+	mutex_destroy(&cs40l26->lock);
 
 	if (vp_consumer)
 		regulator_disable(vp_consumer);
