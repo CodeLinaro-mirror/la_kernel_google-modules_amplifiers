@@ -4451,9 +4451,9 @@ static char **cs40l26_get_tuning_names(struct cs40l26_private *cs40l26, int *act
 		if (cl_dsp_algo_is_present(cs40l26->dsp, CS40L26_EP_ALGO_ID))
 			strscpy(coeff_files[file_count++], CS40L26_EP_FILE_NAME,
 					CS40L26_FILE_NAME_MAX_LEN);
-
-		strscpy(coeff_files[file_count++], CS40L26_DBC_FILE_NAME,
-				CS40L26_FILE_NAME_MAX_LEN);
+		if(cs40l26->dbc_enable)
+			strscpy(coeff_files[file_count++], CS40L26_DBC_FILE_NAME,
+					CS40L26_FILE_NAME_MAX_LEN);
 	} else {
 		strscpy(coeff_files[file_count++], CS40L26_CALIB_FILE_NAME,
 				CS40L26_FILE_NAME_MAX_LEN);
