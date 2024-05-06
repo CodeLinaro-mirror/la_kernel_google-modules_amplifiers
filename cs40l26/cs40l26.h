@@ -1146,6 +1146,7 @@ struct cs40l26_private {
 	struct work_struct set_gain_work;
 	struct work_struct upload_work;
 	struct work_struct erase_work;
+	struct work_struct reset_work;
 	struct workqueue_struct *vibe_workqueue;
 	int irq;
 	bool vibe_init_success;
@@ -1235,6 +1236,7 @@ struct cs40l26_private {
 	u32 dc_wd_thld;
 	u32 dc_wd_dur;
 	bool dc_wd_mute;
+	bool reset_pending;
 };
 
 struct cs40l26_codec {

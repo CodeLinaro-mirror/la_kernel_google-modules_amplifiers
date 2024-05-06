@@ -3076,6 +3076,10 @@ static void cs40l26_erase_worker(struct work_struct *work)
 			error = -ETIME;
 			dev_err(cs40l26->dev, "Failed to erase effect (%d)\n",
 					effect_id);
+			if (!cs40l26->reset_pending) {
+				cs40l26->reset_pending = true;
+				queue_work(cs40l26->vibe_workqueue, &cs40l26->reset_work);
+			}
 			goto pm_err;
 		}
 		mutex_lock(&cs40l26->lock);
@@ -5307,6 +5311,90 @@ static int cs40l26_parse_properties(struct cs40l26_private *cs40l26)
 
 bool cs40l26_loaded = false;
 EXPORT_SYMBOL(cs40l26_loaded);
+
+static void cs40l26_reset_worker(struct work_struct *work)
+{
+	struct cs40l26_private *cs40l26 = container_of(work,
+							struct cs40l26_private,
+							reset_work);
+	struct device *dev = cs40l26->dev;
+	int error;
+	u32 id;
+
+	dev_dbg(dev, "Reset start");
+
+	if (cs40l26->fw_loaded)
+		disable_irq(cs40l26->irq);
+
+	error = cs40l26_pm_enter(cs40l26->dev);
+	if (error)
+		return ;
+
+	if (cs40l26->vibe_workqueue) {
+		cancel_work_sync(&cs40l26->vibe_start_work);
+		cancel_work_sync(&cs40l26->vibe_stop_work);
+		cancel_work_sync(&cs40l26->set_gain_work);
+		cancel_work_sync(&cs40l26->upload_work);
+		cancel_work_sync(&cs40l26->erase_work);
+	}
+
+	del_timer_sync(&cs40l26->hibernate_timer);
+
+	gpiod_set_value_cansleep(cs40l26->reset_gpio, 1);
+
+	usleep_range(CS40L26_MIN_RESET_PULSE_WIDTH,
+			CS40L26_MIN_RESET_PULSE_WIDTH + 100);
+
+	gpiod_set_value_cansleep(cs40l26->reset_gpio, 0);
+
+	usleep_range(CS40L26_CONTROL_PORT_READY_DELAY,
+			CS40L26_CONTROL_PORT_READY_DELAY + 100);
+
+	error = cs40l26_set_pll_loop(cs40l26, CS40L26_PLL_REFCLK_SET_OPEN_LOOP);
+	if (error)
+		goto err;
+
+	/* Set LRA to high-z to avoid fault conditions */
+	error = regmap_update_bits(cs40l26->regmap, CS40L26_TST_DAC_MSM_CONFIG,
+			CS40L26_SPK_DEFAULT_HIZ_MASK, 1 <<
+			CS40L26_SPK_DEFAULT_HIZ_SHIFT);
+	if (error) {
+		dev_err(dev, "Failed to set LRA to HI-Z\n");
+		goto err;
+	}
+
+	/* Load firmware */
+	cs40l26->fw_defer = false;
+	if (cs40l26->calib_fw)
+		id = CS40L26_FW_CALIB_ID;
+	else
+		id = CS40L26_FW_ID;
+
+	if (cs40l26->fw_loaded)
+		enable_irq(cs40l26->irq);
+
+	error = cs40l26_fw_swap(cs40l26, id);
+	if (error)
+		goto err;
+
+	/* Reset vibe_state and counter/flag */
+	cs40l26->effects_in_flight = 0;
+	cs40l26->asp_enable = false;
+	cs40l26->vibe_state = CS40L26_VIBE_STATE_STOPPED;
+	sysfs_notify(&cs40l26->dev->kobj, "default", "vibe_state");
+
+	cs40l26->reset_pending = false;
+	cs40l26_pm_exit(cs40l26->dev);
+	dev_warn(dev, "Reset end");
+	goto cleanup;
+
+err:
+	dev_err(dev, "Reset end: Fatal error at reset");
+cleanup:
+	cs40l26_pm_exit(cs40l26->dev);
+	cs40l26->reset_pending = false;
+}
+
 int cs40l26_probe(struct cs40l26_private *cs40l26)
 {
 	struct device *dev = cs40l26->dev;
@@ -5325,6 +5413,7 @@ int cs40l26_probe(struct cs40l26_private *cs40l26)
 	INIT_WORK(&cs40l26->set_gain_work, cs40l26_set_gain_worker);
 	INIT_WORK(&cs40l26->upload_work, cs40l26_upload_worker);
 	INIT_WORK(&cs40l26->erase_work, cs40l26_erase_worker);
+	INIT_WORK(&cs40l26->reset_work, cs40l26_reset_worker);
 
 	timer_setup(&cs40l26->hibernate_timer, cs40l26_hibernate_timer_callback, 0);
 
@@ -5448,6 +5537,7 @@ int cs40l26_remove(struct cs40l26_private *cs40l26)
 		cancel_work_sync(&cs40l26->set_gain_work);
 		cancel_work_sync(&cs40l26->upload_work);
 		cancel_work_sync(&cs40l26->erase_work);
+		cancel_work_sync(&cs40l26->reset_work);
 		destroy_workqueue(cs40l26->vibe_workqueue);
 	}
 

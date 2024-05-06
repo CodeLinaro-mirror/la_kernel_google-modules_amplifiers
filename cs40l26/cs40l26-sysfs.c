@@ -670,6 +670,19 @@ static ssize_t swap_firmware_store(struct device *dev, struct device_attribute *
 }
 static DEVICE_ATTR_RW(swap_firmware);
 
+static ssize_t reset_store(struct device *dev,
+			   struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
+
+	cs40l26->reset_pending = true;
+	queue_work(cs40l26->vibe_workqueue, &cs40l26->reset_work);
+
+	return count;
+}
+static DEVICE_ATTR_WO(reset);
+
 static ssize_t swap_wavetable_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
@@ -817,6 +830,7 @@ static struct attribute *cs40l26_dev_attrs[] = {
 	&dev_attr_owt_lib_compat.attr,
 	&dev_attr_overprotection_gain.attr,
 	&dev_attr_init_rom_wavetable.attr,
+	&dev_attr_reset.attr,
 	NULL,
 };
 
