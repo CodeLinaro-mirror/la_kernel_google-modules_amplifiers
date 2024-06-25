@@ -129,10 +129,6 @@
 #define CS40L26_MAX_I2C_READ_SIZE_WORDS			32
 
 /* Register default changes */
-#define CS40L26_TST_DAC_MSM_CONFIG_DEFAULT_CHANGE_VALUE_FULL	0x11330000
-#define CS40L26_TST_DAC_MSM_CONFIG_DEFAULT_CHANGE_VALUE_H16 (\
-		CS40L26_TST_DAC_MSM_CONFIG_DEFAULT_CHANGE_VALUE_FULL >> 16)
-
 #define CS40L26_SPK_DEFAULT_HIZ					0x1133
 #define CS40L26_SPK_DEFAULT_HIZ_MASK				BIT(28)
 #define CS40L26_SPK_DEFAULT_HIZ_SHIFT				28
@@ -218,37 +214,32 @@
 /* DebugFS */
 #define CS40L26_ALGO_ID_MAX_STR_LEN	12
 #define CS40L26_HW_STR_LEN		16
+#define CS40L26_DEBUGFS_DIR_NAME_LEN	20
 
-/* Power management */
-#define CS40L26_ASEQ_MAX_WORDS			33
-#define CS40L26_ASEQ_MAX_BYTES			(CS40L26_ASEQ_MAX_WORDS * CL_DSP_BYTES_PER_WORD)
-
-#define CS40L26_PSEQ_MAX_WORDS			129
-#define CS40L26_PSEQ_MAX_BYTES			(CS40L26_PSEQ_MAX_WORDS * CL_DSP_BYTES_PER_WORD)
+/* Write Sequencer */
+#define CS40L26_WSEQ_NAME_MAX_LEN	17
+#define CS40L26_WSEQ_ACTIVE_NAME	"ACTIVE_SEQUENCE"
+#define CS40L26_WSEQ_POWER_ON_NAME	"POWER_ON_SEQUENCE"
 
 #define CS40L26_WSEQ_OP_MAX_WORDS		3
-#define CS40L26_WSEQ_NUM_OPS			8
+#define CS40L26_WSEQ_OP_CODE_NBITS		8
 #define CS40L26_WSEQ_STR_LINE_LEN		64
-#define CS40L26_WSEQ_OP_MASK			GENMASK(23, 16)
-#define CS40L26_WSEQ_OP_SHIFT			16
 #define CS40L26_WSEQ_OP_WRITE_FULL		0x00
-#define CS40L26_WSEQ_OP_WRITE_FULL_WORDS	3
-#define CS40L26_WSEQ_OP_WRITE_FIELD		0x01
-#define CS40L26_WSEQ_OP_WRITE_FIELD_WORDS	4
+#define CS40L26_WSEQ_OP_WRITE_FULL_ADDR_NBITS	32
+#define CS40L26_WSEQ_OP_WRITE_FULL_DATA_NBITS	32
 #define CS40L26_WSEQ_OP_WRITE_ADDR8		0x02
-#define CS40L26_WSEQ_OP_WRITE_ADDR8_WORDS	2
-#define CS40L26_WSEQ_OP_WRITE_INCR		0x03
-#define CS40L26_WSEQ_OP_WRITE_INCR_WORDS	2
+#define CS40L26_WSEQ_OP_WRITE_ADDR8_ADDR_NBITS	8
+#define CS40L26_WSEQ_OP_WRITE_ADDR8_DATA_NBITS	32
 #define CS40L26_WSEQ_OP_WRITE_L16		0x04
 #define CS40L26_WSEQ_OP_WRITE_H16		0x05
-#define CS40L26_WSEQ_OP_WRITE_X16_WORDS		2
-#define CS40L26_WSEQ_OP_DELAY			0xFE
-#define CS40L26_WSEQ_OP_DELAY_WORDS		1
+#define CS40L26_WSEQ_OP_WRITE_X16_ADDR_NBITS	24
+#define CS40L26_WSEQ_OP_WRITE_X16_DATA_NBITS	16
 #define CS40L26_WSEQ_OP_END			0xFF
-#define CS40L26_WSEQ_OP_END_WORDS		1
 #define CS40L26_WSEQ_OP_END_ADDR		0xFFFFFF
 #define CS40L26_WSEQ_OP_END_DATA		0xFFFFFF
-#define CS40L26_WSEQ_INVALID_ADDR		0xFF000000
+
+#define CS40L26_WSEQ_LIST_TERMINATOR		0xFFFFFF
+
 #define CS40L26_WSEQ_WRITE_FULL_LOWER_ADDR_SHIFT	8
 #define CS40L26_WSEQ_WRITE_FULL_UPPER_ADDR_SHIFT	16
 #define CS40L26_WSEQ_WRITE_FULL_LOWER_ADDR_MASK		GENMASK(15, 0)
@@ -271,6 +262,8 @@
 #define CS40L26_WSEQ_LOWER_MASK			GENMASK(15, 0)
 #define CS40L26_WSEQ_UPPER_MASK			GENMASK(31, 16)
 
+
+/* Power Management */
 #define CS40L26_PM_STDBY_TIMEOUT_OFFSET		16
 #define CS40L26_PM_STDBY_TIMEOUT_MS_MIN		100
 #define CS40L26_PM_STDBY_TIMEOUT_US_MIN		100000
@@ -334,6 +327,8 @@
 #define CS40L26_DSP_MBOX_CMD_A2H_REINIT		0x03000007
 #define CS40L26_DSP_MBOX_CMD_OWT_PUSH		0x03000008
 #define CS40L26_DSP_MBOX_CMD_OWT_RESET		0x03000009
+#define CS40L26_DSP_MBOX_CMD_RTH_UPDATE_MBOX	0x0300000B
+#define CS40L26_DSP_MBOX_CMD_RTH_UPDATE_GPI	0x0300000C
 
 #define CS40L26_DSP_MBOX_CMD_LE_EST		0x07000004
 
@@ -766,7 +761,6 @@
 #define CS40L26_WT_HEADER_DEFAULT_FLAGS		0x0000
 #define CS40L26_WT_HEADER_PWLE_SIZE		12
 #define CS40L26_WT_HEADER_COMP_SIZE		20
-#define CS40L26_WT_SVC_METADATA			BIT(10)
 #define CS40L26_WT_TYPE12_IDENTIFIER		0xC00
 
 #define CS40L26_WT_TYPE10_SECTION_BYTES_MIN	8
@@ -878,6 +872,11 @@
 
 #define CS40L26_DCIN_WD_MODE_NORMAL		0
 #define CS40L26_DCIN_WD_MODE_MUTE		3
+
+
+/* RTH */
+#define CS40L26_RTH_LATCH_MBOX			1
+#define CS40L26_RTH_LATCH_GPI			2
 
 /* macros */
 #define CS40L26_MS_TO_US(n)	((n) * 1000)
@@ -1063,20 +1062,20 @@ struct cs40l26_owt_section {
 	u16 wvfrm_bank;
 };
 
-struct cs40l26_wseq {
-	struct list_head ops;
+struct cs40l26_wseq_params {
+	char name[CS40L26_WSEQ_NAME_MAX_LEN];
+	size_t max_size_bytes;
 	size_t size_bytes;
-	size_t size_words;
 	u32 base_addr;
-	int num_ops;
+	u32 list_term_addr;
+	u32 rom_list_term_addr;
 };
 
 struct cs40l26_wseq_op {
-	struct list_head list;
-	u32 address;
+	u32 addr;
+	u8 code;
 	u32 data;
 	u16 offset;
-	u8 operation;
 };
 
 struct cs40l26_svc_le {
@@ -1093,6 +1092,7 @@ struct cs40l26_rom_regs {
 	u32 dsp_halo_state;
 	u32 event_map_table_event_data_packed;
 	u32 p_vibegen_rom;
+	u32 rom_aseq_end_of_script;
 	u32 rom_pseq_end_of_script;
 };
 
@@ -1150,8 +1150,6 @@ struct cs40l26_private {
 	struct workqueue_struct *vibe_workqueue;
 	int irq;
 	bool vibe_init_success;
-	struct cs40l26_wseq aseq;
-	struct cs40l26_wseq pseq;
 	enum cs40l26_pm_state pm_state;
 	u32 fw_id;
 	bool fw_defer;
@@ -1195,7 +1193,6 @@ struct cs40l26_private {
 	const struct cs40l26_rom_data *rom_data;
 #ifdef CONFIG_DEBUG_FS
 	struct dentry *debugfs_root;
-	struct dentry *debugfs_hw_node;
 	u32 dbg_hw_reg;
 	struct cl_dsp_debugfs *cl_dsp_db;
 #endif
@@ -1237,6 +1234,8 @@ struct cs40l26_private {
 	u32 dc_wd_dur;
 	bool dc_wd_mute;
 	bool reset_pending;
+	u32 braking_time_bank;
+	u32 braking_time_index;
 };
 
 struct cs40l26_codec {
@@ -1264,6 +1263,8 @@ struct cs40l26_pll_sysclk_config {
 int cs40l26_svc_le_estimate(struct cs40l26_private *cs40l26, unsigned int *le);
 int cs40l26_set_pll_loop(struct cs40l26_private *cs40l26, unsigned int pll_loop);
 int cs40l26_asp_start(struct cs40l26_private *cs40l26);
+int cs40l26_num_ram_waves(struct cs40l26_private *cs40l26);
+int cs40l26_num_owt_waves(struct cs40l26_private *cs40l26);
 int cs40l26_num_waves(struct cs40l26_private *cs40l26);
 int cs40l26_fw_swap(struct cs40l26_private *cs40l26, const u32 id);
 int cs40l26_wt_swap(struct cs40l26_private *cs40l26);
@@ -1278,9 +1279,8 @@ int cs40l26_get_ram_ext_algo_id(struct cs40l26_private *cs40l26, unsigned int *a
 int cs40l26_mailbox_write(struct cs40l26_private *cs40l26, u32 write_val);
 inline void cs40l26_pm_runtime_setup(struct cs40l26_private *cs40l26);
 inline void cs40l26_pm_runtime_teardown(struct cs40l26_private *cs40l26);
-int cs40l26_pm_enter(struct device *dev);
-void cs40l26_pm_exit(struct device *dev);
-void cs40l26_resume_error_handle(struct device *dev, int ret);
+inline int cs40l26_pm_enter(struct device *dev);
+inline void cs40l26_pm_exit(struct device *dev);
 int cs40l26_resume(struct device *dev);
 int cs40l26_sys_resume(struct device *dev);
 int cs40l26_sys_resume_noirq(struct device *dev);
@@ -1293,12 +1293,16 @@ int cs40l26_remove(struct cs40l26_private *cs40l26);
 bool cs40l26_precious_reg(struct device *dev, unsigned int ret);
 bool cs40l26_readable_reg(struct device *dev, unsigned int reg);
 bool cs40l26_volatile_reg(struct device *dev, unsigned int reg);
+int cs40l26_wseq_read(struct cs40l26_private *cs40l26, struct cl_dsp_memchunk *ch,
+		struct cs40l26_wseq_op *op);
 int cs40l26_wseq_write(struct cs40l26_private *cs40l26, u32 addr, u32 data,
-		bool update, u8 op_code, struct cs40l26_wseq *wseq);
+		bool update, u8 op_code, struct cs40l26_wseq_params *wseq_params);
 int cs40l26_copy_f0_est_to_dvl(struct cs40l26_private *cs40l26);
 int cs40l26_rom_wt_init(struct cs40l26_private *cs40l26);
 
 /* external tables */
+extern struct cs40l26_wseq_params aseq_params;
+extern struct cs40l26_wseq_params pseq_params;
 extern struct regulator_bulk_data cs40l26_supplies[CS40L26_NUM_SUPPLIES];
 extern const struct dev_pm_ops cs40l26_pm_ops;
 extern const struct regmap_config cs40l26_regmap;
@@ -1309,6 +1313,9 @@ extern const struct cs40l26_ls_cal_param cs40l26_ls_cal_params[CS40L26_LS_CAL_NU
 
 /* sysfs */
 extern const struct attribute_group *cs40l26_attr_groups[];
+
+#define CS40L26_FW_CTRL_VAL_STR_SIZE		12
+#define CS40L26_FW_CTRL_VAL_STR_SIZE_NO_NEWLINE	(CS40L26_FW_CTRL_VAL_STR_SIZE - 1)
 
 /* debugfs */
 #ifdef CONFIG_DEBUG_FS

@@ -95,6 +95,42 @@ Description:
 
 		Valid values: 1 (integer)
 
+What:		/sys/class/input/input(x)/default/braking_time_bank
+Date:		April 2024
+Contact:	patches@opensource.cirrus.com
+Description:
+		Specify the bank of the effect from which braking time
+		information is to be read.
+
+		Access: Write
+
+		Valid values:
+			0: RAM bank
+			2: OWT bank
+
+What:		/sys/class/input/input(x)/default/braking_time_index
+Date:		April 2024
+Contact:	patches@opensource.cirrus.com
+Description:
+		Specify the index in the 0-indexed wavetable of the effect from
+		which braking time information is to be read.
+
+		Access: Write
+
+		Valid values:
+			Minimum: 0
+
+What:		/sys/class/input/input(x)/default/braking_time_ms
+Date:		April 2024
+Contact:	patches@opensource.cirrus.com
+Description:
+		Braking time in milliseconds of SVC effect specified by
+		braking_time_index and braking_time_bank.
+
+		A non-SVC effect will return a braking time of 0 ms.
+
+		Access: Read
+
 What:		/sys/class/input/input(x)/default/num_waves
 Date:		December 2023
 Contact:	patches@opensource.cirrus.com
@@ -623,6 +659,17 @@ Description:
 
 		Valid values: Represented as hexadecimal
 
+What:		/sys/class/input/input(x)/firmware/fw_ctrl_size_words
+Date:		March 2024
+Contact:	patches@opensource.cirrus.com
+Description:
+		Number of 32-bit words of the control defined by
+		fw_algo_id, fw_ctrl_name, and fw_mem_block_type.
+
+		Access: Read
+
+		Valid values: Represented as an integer
+
 What:		/sys/class/input/input(x)/firmware/fw_ctrl_val
 Date:		December 2023
 Contact:	patches@opensource.cirrus.com
@@ -635,6 +682,29 @@ Description:
 		Access: Read, Write
 
 		Valid values: Represented as hexadecimal
+			If reading from a firmware control that consists of more than one word
+			of data, the output will be displayed as a list of values separated by
+			a new line. The data will be displayed in increasing register order
+			as 32-bit hexadecimal words.
+
+			If writing to a firmware control that consists of more than one word
+			of data, the input must be formatted as 32-bit hexadecimal words separated
+			by a new line and listed in order of increasing register (i.e. the first
+			value in the list will be written to the first register that makes up
+			the firmware control etc.).
+
+What:		/sys/class/input/input(x)/firmware/rth_latch
+Date:		May 2024
+Contact:	patches@opensource.cirrus.com
+Description:
+		Apply settings configured via firmware RTH controls to the ongoing/upcoming
+		haptics playback.
+
+		Access: Write
+
+		Valid values: Represented as integer
+			1: Apply RTH settings for control-port triggered haptics
+			2: Apply RTH settings for GPI triggered haptics
 
 What:		/sys/class/input/input(x)/firmware/fw_mem_block_type
 Date:		December 2023
