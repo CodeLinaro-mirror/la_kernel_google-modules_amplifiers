@@ -3023,7 +3023,7 @@ static void cs40l26_erase_worker(struct work_struct *work)
 			error = -ETIME;
 			dev_err(cs40l26->dev, "Failed to erase effect (%d)\n",
 					effect_id);
-			if (!cs40l26->reset_pending) {
+			if (!cs40l26->reset_pending && cs40l26->reset_allowed) {
 				cs40l26->reset_pending = true;
 				queue_work(cs40l26->vibe_workqueue, &cs40l26->reset_work);
 			}
@@ -5367,6 +5367,8 @@ int cs40l26_probe(struct cs40l26_private *cs40l26)
 	error = cs40l26_parse_properties(cs40l26);
 	if (error)
 		goto err;
+
+	cs40l26->reset_allowed = true;
 
 	error = regulator_bulk_enable(CS40L26_NUM_SUPPLIES, cs40l26_supplies);
 	if  (error) {

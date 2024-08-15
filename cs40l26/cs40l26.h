@@ -1234,6 +1234,7 @@ struct cs40l26_private {
 	u32 dc_wd_dur;
 	bool dc_wd_mute;
 	bool reset_pending;
+	bool reset_allowed;
 	u32 braking_time_bank;
 	u32 braking_time_index;
 };

@@ -682,6 +682,30 @@ static ssize_t reset_store(struct device *dev,
 }
 static DEVICE_ATTR_WO(reset);
 
+static ssize_t reset_allowed_store(struct device *dev,
+			   struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
+
+	cs40l26->reset_allowed = false;
+
+	return count;
+}
+
+static ssize_t reset_allowed_show(struct device *dev,
+				struct device_attribute *attr,
+				char *buf)
+{
+	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
+	int error;
+
+	error = snprintf(buf, PAGE_SIZE, "%u\n", cs40l26->reset_allowed);
+
+	return error;
+}
+static DEVICE_ATTR_RW(reset_allowed);
+
 static ssize_t swap_wavetable_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct cs40l26_private *cs40l26 = dev_get_drvdata(dev);
@@ -1086,6 +1110,7 @@ static struct attribute *cs40l26_dev_attrs[] = {
 	&dev_attr_overprotection_gain.attr,
 	&dev_attr_init_rom_wavetable.attr,
 	&dev_attr_reset.attr,
+	&dev_attr_reset_allowed.attr,
 	&dev_attr_braking_time_bank.attr,
 	&dev_attr_braking_time_index.attr,
 	&dev_attr_braking_time_ms.attr,
