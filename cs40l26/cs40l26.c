@@ -845,7 +845,11 @@ void cs40l26_vibe_state_update(struct cs40l26_private *cs40l26, enum cs40l26_vib
 		return;
 	}
 
-	dev_dbg(cs40l26->dev, "effects_in_flight = %d\n", cs40l26->effects_in_flight);
+	if (cs40l26->reset_allowed)
+		dev_dbg(cs40l26->dev, "effects_in_flight = %d\n", cs40l26->effects_in_flight);
+	else
+		dev_info(cs40l26->dev, "%s: event = %d, effects_in_flight = %d\n",
+			__func__, event, cs40l26->effects_in_flight);
 
 	switch (event) {
 	case CS40L26_VIBE_STATE_EVENT_MBOX_PLAYBACK:
